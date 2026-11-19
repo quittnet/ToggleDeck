@@ -2,14 +2,32 @@ import AppKit
 import Combine
 import SwiftUI
 
+private final class DropdownPanel: NSPanel {
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { false }
+}
+
+private struct DropdownBackdrop: NSViewRepresentable {
+  func makeNSView(context: Context) -> NSVisualEffectView {
+    let view = NSVisualEffectView()
+    view.material = .popover
+    view.blendingMode = .behindWindow
+    view.state = .active
+    return view
+  }
+
+  func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
   private var statusItem: NSStatusItem!
-  private var popover: NSPopover!
+  private var panel: DropdownPanel!
   private var settingsWindow: NSWindow?
   private var refreshTimer: Timer?
   /// Dismisses the popover on a click anywhere outside it.
   private var globalMonitor: Any?
+  private var localMonitor: Any?
   private var stateObservation: AnyCancellable?
   private let settingsRouter = SettingsRouter()
   private let dropdownSession = DropdownSession()
@@ -27,30 +45,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       button.sendAction(on: [.leftMouseDown, .rightMouseUp])
     }
 
-    popover = NSPopover()
-    popover.behavior = .transient
-    popover.animates = true
-    popover.delegate = self
+    panel = DropdownPanel(
+      contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+      defer: false)
+    panel.title = "ToggleDeck"
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.level = .statusBar
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
 
-    let host = NSHostingController(
+    panel.contentView = NSHostingView(
       rootView: DropdownView(
         onOpenSettings: { [weak self] in self?.openSettings() },
         onQuit: { NSApp.terminate(nil) },
         onOpenCursorSettings: { [weak self] in self?.showSettings(section: .cursor) },
         onOpenSoundSettings: { [weak self] in self?.showSettings(section: .sound) },
         onOpenSceneSettings: { [weak self] in self?.showSettings(section: .scenes) },
-        onClose: { [weak self] in self?.popover.performClose(nil) },
-        onSizeChange: { [weak self] in self?.resizePopover(to: $0) },
+        onClose: { [weak self] in self?.closePopover() },
+        onSizeChange: { [weak self] size in
+          guard let self, self.panel.isVisible else { return }
+          self.resizePopover(to: size)
+        },
         session: dropdownSession
       )
+      .background(DropdownBackdrop())
+      .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     )
-    // Without .preferredContentSize the controller keeps the default
-    // .standardBounds behaviour and never tells the popover its size
-    // changed. The popover would then stay at whatever size it opened at,
-    // so filtering the menu would otherwise leave the popover at its old
-    // size instead of fitting the visible controls.
-    host.sizingOptions = [.standardBounds, .preferredContentSize]
-    popover.contentViewController = host
 
     stateObservation = ToggleEngine.shared.$states
       .map { $0["keepAwake"]?.isOn == true }.removeDuplicates()
@@ -75,13 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   /// actually landed. Checking the geometry beats guessing at it.
   private func diagnosePopover(writingTo path: String) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-      guard let self, let button = self.statusItem.button else { exit(1) }
-
-      self.adoptCurrentScreen()
-      self.preparePopoverSize()
-      self.popover.show(
-        relativeTo: button.bounds, of: button,
-        preferredEdge: Self.statusItemEdge)
+      guard let self, self.statusItem.button?.window != nil else { exit(1) }
+      self.showPopover()
 
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
         var out = "Popover geometry\n"
@@ -92,15 +110,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         out += "screen visible    : \(Self.fmt(visible))\n"
         out += "max popover height: \(Int(DropdownLayout.maxPopoverHeight()))\n"
 
-        if let view = self.popover.contentViewController?.view {
+        if let view = self.panel.contentView {
           out +=
             "content fitting   : \(Int(view.fittingSize.width)) x \(Int(view.fittingSize.height))\n"
           out += "content bounds    : \(Self.fmt(view.bounds))\n"
         }
         out +=
-          "popover contentSize: \(Int(self.popover.contentSize.width)) x \(Int(self.popover.contentSize.height))\n"
+          "popover contentSize: \(Int(self.panel.frame.width)) x \(Int(self.panel.frame.height))\n"
 
-        if let win = self.popover.contentViewController?.view.window {
+        if let win = self.panel.contentView?.window {
           let f = win.frame
           out += "popover window    : \(Self.fmt(f))\n"
           out += "window top edge   : \(Int(f.maxY))  (screen top \(Int(full.maxY)))\n"
@@ -126,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
   func applicationWillTerminate(_ notification: Notification) {
     refreshTimer?.invalidate()
-    removeGlobalMonitor()
+    removeClickMonitors()
     stateObservation?.cancel()
     GlobalShortcutController.shared.shutdown()
     ToggleEngine.shared.flushRestarts()
@@ -150,10 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   }
 
   private func showContextMenu() {
-    // The global monitor only observes other applications' events, so a
-    // right-click on our own status item would otherwise leave the popover
-    // sitting open behind the context menu.
-    popover.performClose(nil)
+    // The status button owns its events, so close the dropdown before opening its context menu.
+    closePopover()
 
     let menu = NSMenu()
     menu.addItem(withTitle: "Customize Menu…", action: #selector(openSettings), keyEquivalent: ",")
@@ -170,67 +186,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     statusItem.menu = nil  // restore left-click popover behaviour
   }
 
-  /// NSStatusBarButton uses a flipped coordinate system, so its `minY` edge is
-  /// the one against the top of the screen. Anchoring there sends the popover
-  /// upward and off the display; `maxY` is the edge that hangs it downward.
-  private static let statusItemEdge: NSRectEdge = .maxY
-
-  /// Point the layout at the display the status item was clicked on. Status
-  /// items appear in every screen's menu bar, and packing columns against the
-  /// primary screen's height overruns a shorter secondary one.
-  private func adoptCurrentScreen() {
-    DropdownLayout.anchorScreen = statusItem.button?.window?.screen
-  }
-
   private func togglePopover() {
-    guard let button = statusItem.button else { return }
-    if popover.isShown {
-      popover.performClose(nil)
+    if panel.isVisible {
+      closePopover()
     } else {
       Task { await ToggleEngine.shared.refreshAll() }
       Task { await PointerController.shared.refresh(clearError: false) }
       Task { await AudioController.shared.refresh(clearError: false) }
       dropdownSession.willOpen()
-      adoptCurrentScreen()
-      preparePopoverSize()
-      popover.show(relativeTo: button.bounds, of: button, preferredEdge: Self.statusItemEdge)
-      popover.contentViewController?.view.window?.makeKey()
-      installGlobalMonitor()
+      showPopover()
     }
   }
 
-  /// NSPopover positions from contentSize, which does not reliably follow a
-  /// hosting controller's preferred size. Set it before opening and after filtering.
-  private func preparePopoverSize() {
-    guard let view = popover.contentViewController?.view else { return }
+  private func showPopover() {
+    guard let screen = statusItem.button?.window?.screen, let view = panel.contentView else {
+      return
+    }
+    DropdownLayout.anchorScreen = screen
     view.layoutSubtreeIfNeeded()
     resizePopover(to: view.fittingSize)
+    panel.makeKeyAndOrderFront(nil)
+    installClickMonitors()
   }
 
+  /// Keep the top edge under the status item when filtering changes the panel size.
   private func resizePopover(to size: CGSize) {
-    guard size.width > 0, size.height > 0 else { return }
-    let rounded = CGSize(width: ceil(size.width), height: ceil(size.height))
-    if popover.contentSize != rounded { popover.contentSize = rounded }
-    DispatchQueue.main.async { [weak self] in self?.keepPopoverOnScreen() }
-  }
-
-  private func keepPopoverOnScreen() {
-    guard popover.isShown,
-      let window = popover.contentViewController?.view.window,
-      let screen = DropdownLayout.layoutScreen
+    guard size.width > 0, size.height > 0, let button = statusItem.button,
+      let window = button.window, let screen = window.screen
     else { return }
-    let frame = window.frame
-    let visible = screen.visibleFrame
-    let origin = CGPoint(
-      x: max(visible.minX, min(frame.minX, visible.maxX - frame.width)),
-      y: max(visible.minY, min(frame.minY, visible.maxY - frame.height)))
-    if origin != frame.origin { window.setFrameOrigin(origin) }
+    let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+    let bounds = screen.visibleFrame.insetBy(dx: 4, dy: 4)
+    let width = ceil(size.width)
+    let height = min(ceil(size.height), bounds.height)
+    let x = max(bounds.minX, min(anchor.midX - width / 2, bounds.maxX - width))
+    let y = max(bounds.minY, min(anchor.minY, bounds.maxY) - height)
+    let frame = NSRect(x: x, y: y, width: width, height: height)
+    if panel.frame != frame { panel.setFrame(frame, display: true) }
   }
 
-  /// `.transient` closes on clicks inside other apps, but not reliably on
-  /// clicks against the desktop or another menu bar item.
-  private func installGlobalMonitor() {
-    removeGlobalMonitor()
+  private func installClickMonitors() {
+    removeClickMonitors()
+    // Settings belongs to this process, so the global monitor cannot see its clicks.
+    localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
+      [weak self] event in
+      MainActor.assumeIsolated {
+        if let self, let settings = self.settingsWindow, event.window === settings {
+          self.closePopover()
+        }
+      }
+      return event
+    }
     globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
       [weak self] _ in
       MainActor.assumeIsolated {
@@ -239,18 +244,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
           let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
           if frame.contains(NSEvent.mouseLocation) { return }
         }
-        self.popover.performClose(nil)
+        self.closePopover()
       }
     }
   }
 
-  private func removeGlobalMonitor() {
+  private func removeClickMonitors() {
     if let m = globalMonitor { NSEvent.removeMonitor(m) }
     globalMonitor = nil
+    if let m = localMonitor { NSEvent.removeMonitor(m) }
+    localMonitor = nil
   }
 
-  func popoverDidClose(_ notification: Notification) {
-    removeGlobalMonitor()
+  private func closePopover() {
+    panel.orderOut(nil)
+    removeClickMonitors()
+  }
+
+  func applicationDidResignActive(_ notification: Notification) {
+    if panel.isVisible { closePopover() }
   }
 
   @objc private func refreshNow() {
@@ -277,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   /// Every entry point names its pane. Re-showing the window as it was left
   /// opened Customize on whatever pane was last open, such as Cursor.
   private func showSettings(section: SettingsSection) {
-    popover.performClose(nil)
+    closePopover()
     settingsRouter.request(section)
 
     if let window = settingsWindow {
@@ -306,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       Task { @MainActor [weak self] in
         guard let self, AppSettings.shared.autoRefresh else { return }
         let windowVisible = self.settingsWindow?.isVisible ?? false
-        guard self.popover.isShown || windowVisible else { return }
+        guard self.panel.isVisible || windowVisible else { return }
         await CursorColorController.shared.refresh(clearError: false)
         await PointerController.shared.refresh(clearError: false)
         await AudioController.shared.refresh(clearError: false)

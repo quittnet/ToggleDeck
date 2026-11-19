@@ -367,7 +367,7 @@ struct DropdownView: View {
     if scrolls {
       ScrollViewReader { proxy in
         ScrollView { stack }
-          .frame(maxHeight: DropdownLayout.availableHeight(metrics))
+          .frame(height: DropdownLayout.availableHeight(metrics))
           .onChange(of: focusedControl) { _, id in
             if let id { proxy.scrollTo(id, anchor: .center) }
           }
