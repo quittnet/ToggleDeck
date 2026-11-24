@@ -157,5 +157,34 @@ final class SceneStore: ObservableObject {
     for target in changes where needsAdmin.contains(target.id) {
       await engine.set(target.id, on: target.on)
     }
+
+    // `set` skips busy, unreadable, or unsupported switches without an error,
+    // and a rejected write only names itself. Say which switches the scene
+    // could not put in place, so a partial scene never looks complete.
+    let unchanged = Self.unchangedTargets(scene, engine: engine)
+    if let message = Self.unchangedMessage(scene, unchanged: unchanged) {
+      engine.reportSummary(message)
+    }
+  }
+
+  /// The scene's switches that are not in the scene's position after applying.
+  static func unchangedTargets(_ scene: DeckScene, engine: ToggleEngine) -> [SceneTarget] {
+    scene.targets.filter { target in
+      let state = engine.state(target.id)
+      return Catalog.byID[target.id] == nil || !state.supported || state.stale
+        || state.isOn != target.on
+    }
+  }
+
+  static func unchangedMessage(_ scene: DeckScene, unchanged: [SceneTarget]) -> String? {
+    guard !unchanged.isEmpty else { return nil }
+    let names = unchanged.map { Catalog.byID[$0.id]?.title ?? $0.id }
+    let listed =
+      names.count <= 2
+      ? names.joined(separator: " and ")
+      : "\(names[0]), \(names[1]) and \(names.count - 2) more"
+    let total = scene.targets.count
+    return
+      "\(scene.name): \(unchanged.count) of \(total) \(total == 1 ? "switch" : "switches") not changed (\(listed))."
   }
 }

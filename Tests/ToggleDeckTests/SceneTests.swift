@@ -73,6 +73,33 @@ struct SceneTests {
     #expect(!engine.state("showHiddenFiles").isOn, "A switch outside the scene is untouched.")
     #expect(SceneStore.isActive(scene, engine: engine))
     #expect(scenes.applying == nil)
+    #expect(engine.banner == nil, "A scene that fully applied reports nothing.")
+  }
+
+  @Test
+  func testPartialSceneReportsTheSwitchesItCouldNotChange() async {
+    let engine = ToggleEngine.preview(states: [
+      "darkMode": ToggleState(isOn: false, stale: false),
+      "trueTone": ToggleState(isOn: false, supported: false, stale: false),
+    ])
+    let scene = DeckScene(
+      name: "Mixed",
+      targets: [SceneTarget(id: "darkMode", on: true), SceneTarget(id: "trueTone", on: true)])
+    await SceneStore.preview([scene]).apply(scene, engine: engine)
+    #expect(engine.state("darkMode").isOn)
+    let trueTone = Catalog.byID["trueTone"]!.title
+    #expect(engine.banner == "Mixed: 1 of 2 switches not changed (\(trueTone)).")
+  }
+
+  @Test
+  func testUnchangedMessageShortensLongLists() {
+    let ids = ["darkMode", "nightShift", "trueTone", "dockAutohide"]
+    let scene = DeckScene(name: "Big", targets: ids.map { SceneTarget(id: $0, on: true) })
+    let message = SceneStore.unchangedMessage(scene, unchanged: scene.targets)
+    let first = Catalog.byID["darkMode"]!.title
+    let second = Catalog.byID["nightShift"]!.title
+    #expect(message == "Big: 4 of 4 switches not changed (\(first), \(second) and 2 more).")
+    #expect(SceneStore.unchangedMessage(scene, unchanged: []) == nil)
   }
 
   @Test

@@ -56,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// Dismisses the popover on a click anywhere outside it.
   private var globalMonitor: Any?
   private var localMonitor: Any?
+  /// The panel is non-activating, so ToggleDeck usually never becomes active
+  /// and `applicationDidResignActive` never fires. Watching other apps
+  /// activate catches Command-Tab and other keyboard switches.
+  private var activationObserver: NSObjectProtocol?
   private var stateObservation: AnyCancellable?
   private let settingsRouter = SettingsRouter()
   private let dropdownSession = DropdownSession()
@@ -182,16 +186,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // MARK: Status item
 
   @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
-    let event = NSApp.currentEvent
     // Control-click is the other canonical secondary click, and it arrives
-    // as a left mouse up carrying the modifier rather than as .rightMouseUp.
-    let isSecondary =
-      event?.type == .rightMouseUp
-      || event?.modifierFlags.contains(.control) == true
+    // as a left mouse event carrying the modifier rather than as .rightMouseUp.
+    // Only a real mouse event counts: VoiceOver or keyboard activation can run
+    // the action with a stale or modifier-carrying `currentEvent` (VoiceOver
+    // holds Control-Option), and that must still open the dropdown.
+    let isSecondary = Self.isSecondaryClick(NSApp.currentEvent)
     if isSecondary {
       showContextMenu()
     } else {
       togglePopover()
+    }
+  }
+
+  static func isSecondaryClick(_ event: NSEvent?) -> Bool {
+    guard let event else { return false }
+    switch event.type {
+    case .rightMouseDown, .rightMouseUp: return true
+    case .leftMouseDown, .leftMouseUp: return event.modifierFlags.contains(.control)
+    default: return false
     }
   }
 
@@ -275,6 +288,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.closePopover()
       }
     }
+    // Activation can settle a moment after the panel opens; ignore that
+    // window so opening never immediately closes the panel.
+    let openedAt = ContinuousClock.now
+    activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] note in
+      let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+      let pid = app?.processIdentifier
+      MainActor.assumeIsolated {
+        // ToggleDeck activating itself (Settings, an auth prompt) is not a switch away.
+        guard let self, pid != ProcessInfo.processInfo.processIdentifier,
+          ContinuousClock.now - openedAt > .milliseconds(500)
+        else { return }
+        self.closePopover()
+      }
+    }
   }
 
   private func removeClickMonitors() {
@@ -282,6 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     globalMonitor = nil
     if let m = localMonitor { NSEvent.removeMonitor(m) }
     localMonitor = nil
+    if let o = activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+    activationObserver = nil
   }
 
   private func closePopover() {

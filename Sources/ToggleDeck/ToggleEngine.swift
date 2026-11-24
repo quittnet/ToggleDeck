@@ -18,6 +18,13 @@ final class ToggleEngine: ObservableObject {
   @Published var banner: String?
 
   private var bannerControlID: String?
+
+  /// Shows a message that no single control owns, such as a scene that left
+  /// switches unchanged. A later success on one control does not clear it.
+  func reportSummary(_ message: String) {
+    bannerControlID = nil
+    banner = message
+  }
   private var pendingRestarts: Set<Service> = []
   private var restartWorkItem: DispatchWorkItem?
   /// Bumped on every scheduled restart so a superseded work item can tell it has
