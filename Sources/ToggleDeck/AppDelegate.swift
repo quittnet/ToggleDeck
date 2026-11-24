@@ -7,7 +7,35 @@ private final class DropdownPanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
-private struct DropdownBackdrop: NSViewRepresentable {
+private struct DropdownBackdrop: View {
+  static let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    if reduceTransparency {
+      Self.shape.fill(DeckStyle.panelFallback)
+    } else {
+      #if compiler(>=6.2)
+        if #available(macOS 26.0, *), contrast != .increased {
+          // The controls supply the glass. Diffuse desktop detail in the gaps
+          // while letting its color reach the controls and round panel edge.
+          PopoverMaterial().opacity(0.42)
+            .overlay {
+              Self.shape.fill(DeckStyle.panelFallback.opacity(scheme == .dark ? 0.32 : 0.12))
+            }
+        } else {
+          PopoverMaterial()
+        }
+      #else
+        PopoverMaterial()
+      #endif
+    }
+  }
+}
+
+private struct PopoverMaterial: NSViewRepresentable {
   func makeNSView(context: Context) -> NSVisualEffectView {
     let view = NSVisualEffectView()
     view.material = .popover
@@ -71,8 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         },
         session: dropdownSession
       )
-      .background(DropdownBackdrop())
-      .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .background { DropdownBackdrop().allowsHitTesting(false).accessibilityHidden(true) }
+      .clipShape(DropdownBackdrop.shape)
     )
 
     stateObservation = ToggleEngine.shared.$states

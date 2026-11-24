@@ -200,7 +200,7 @@ private struct DeckSurface<S: InsettableShape>: View {
   }
 
   @ViewBuilder private var surface: some View {
-    if reduceTransparency {
+    if reduceTransparency || (nativeGlass && contrast == .increased) {
       shape.fill(Color(nsColor: .controlBackgroundColor))
         .overlay { shape.strokeBorder(DeckStyle.cardStroke, lineWidth: 1) }
     } else {
