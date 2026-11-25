@@ -206,10 +206,11 @@ private struct DeckSurface<S: InsettableShape>: View {
     } else {
       #if compiler(>=6.2)
         if #available(macOS 26.0, *), nativeGlass {
-          // Keep the backdrop visible. A neutral shade under light lettering
-          // preserves contrast when a bright window sits behind dark glass.
-          shape.fill(.black.opacity(scheme == .dark ? 0.35 : 0))
-            .glassEffect(.clear, in: shape)
+          // Regular glass, not clear: clear glass barely blurs, so whatever
+          // sits behind stays sharp enough to read through the labels.
+          // Regular glass frosts the backdrop and adapts its tint to it.
+          shape.fill(.black.opacity(scheme == .dark ? 0.2 : 0))
+            .glassEffect(.regular, in: shape)
         } else {
           frostedSurface
         }

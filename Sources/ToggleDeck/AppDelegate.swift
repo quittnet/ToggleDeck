@@ -19,11 +19,12 @@ private struct DropdownBackdrop: View {
     } else {
       #if compiler(>=6.2)
         if #available(macOS 26.0, *), contrast != .increased {
-          // The controls supply the glass. Diffuse desktop detail in the gaps
-          // while letting its color reach the controls and round panel edge.
-          PopoverMaterial().opacity(0.42)
+          // The material is drawn at full strength: any transparency here
+          // shows the window behind unblurred, and its text then competes with
+          // the labels. Blurred, the desktop still lends its color to the glass.
+          PopoverMaterial()
             .overlay {
-              Self.shape.fill(DeckStyle.panelFallback.opacity(scheme == .dark ? 0.32 : 0.12))
+              Self.shape.fill(DeckStyle.panelFallback.opacity(scheme == .dark ? 0.18 : 0.06))
             }
         } else {
           PopoverMaterial()
@@ -153,7 +154,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func diagnosePopover(writingTo path: String) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
       guard let self, self.statusItem.button?.window != nil else { exit(1) }
-      self.showPopover()
+      // The same path as a click, so the tab's own setup (such as app sampling) runs.
+      self.togglePopover()
 
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
         var out = "Popover geometry\n"
