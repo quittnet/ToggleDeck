@@ -28,6 +28,8 @@ struct DropdownView: View {
   var onSizeChange: (CGSize) -> Void = { _ in }
   var previewSpecs: [ToggleSpec]?
   var snapshotSearch: String?
+  /// Height drawn above this view in the same panel, such as the tab bar.
+  var topChrome: CGFloat = 0
   private let drawsOffscreen: Bool
 
   init(
@@ -41,8 +43,9 @@ struct DropdownView: View {
     onOpenSceneSettings: @escaping () -> Void = {}, onClose: @escaping () -> Void = {},
     onSizeChange: @escaping (CGSize) -> Void = { _ in }, previewSpecs: [ToggleSpec]? = nil,
     snapshotSearch: String? = nil, offscreen: Bool = false,
-    session: DropdownSession = DropdownSession()
+    session: DropdownSession = DropdownSession(), topChrome: CGFloat = 0
   ) {
+    self.topChrome = topChrome
     self.engine = engine
     self.settings = settings
     self.cursor = cursor
@@ -110,7 +113,7 @@ struct DropdownView: View {
   private var showsScenes: Bool { !browsing && !scenes.scenes.isEmpty }
 
   private var extraChrome: CGFloat {
-    (showsScenes ? DropdownChrome.sceneStrip : 0)
+    topChrome + (showsScenes ? DropdownChrome.sceneStrip : 0)
       + (engine.banner == nil ? 0 : DropdownChrome.bannerHeight)
       + (engine.state("keepAwake").isOn
         ? DropdownChrome.awakeStripHeight + DropdownChrome.awakeStripBottomPadding : 0)

@@ -31,4 +31,4 @@ else
 fi
 
 open "$APP"
-echo "ToggleDeck running. Click the switch icon in the menu bar."
+echo "ToggleDeck running. Click the dial icon in the menu bar."

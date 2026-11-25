@@ -63,15 +63,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var stateObservation: AnyCancellable?
   private let settingsRouter = SettingsRouter()
   private let dropdownSession = DropdownSession()
+  private let tabState = DeckTabState()
+  private lazy var appsModel = AppDropdownModel()
+  private var tabObservation: AnyCancellable?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
 
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     if let button = statusItem.button {
-      button.image = SwitchGlyph.statusItemImage()
+      button.image = DialGlyph.statusItemImage()
       button.image?.accessibilityDescription = "ToggleDeck"
-      button.toolTip = "ToggleDeck · Mac controls"
+      button.toolTip = "ToggleDeck · Mac controls and running apps"
       button.action = #selector(statusItemClicked(_:))
       button.target = self
       button.sendAction(on: [.leftMouseDown, .rightMouseUp])
@@ -90,30 +93,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
 
     panel.contentView = NSHostingView(
-      rootView: DropdownView(
-        onOpenSettings: { [weak self] in self?.openSettings() },
-        onQuit: { NSApp.terminate(nil) },
-        onOpenCursorSettings: { [weak self] in self?.showSettings(section: .cursor) },
-        onOpenSoundSettings: { [weak self] in self?.showSettings(section: .sound) },
-        onOpenSceneSettings: { [weak self] in self?.showSettings(section: .scenes) },
+      rootView: DeckRootView(
+        tabs: tabState, apps: appsModel,
+        switches: { [weak self] topChrome in
+          DropdownView(
+            onOpenSettings: { self?.openSettings() },
+            onQuit: { NSApp.terminate(nil) },
+            onOpenCursorSettings: { self?.showSettings(section: .cursor) },
+            onOpenSoundSettings: { self?.showSettings(section: .sound) },
+            onOpenSceneSettings: { self?.showSettings(section: .scenes) },
+            onClose: { self?.closePopover() },
+            session: self?.dropdownSession ?? DropdownSession(),
+            topChrome: topChrome
+          )
+        },
         onClose: { [weak self] in self?.closePopover() },
         onSizeChange: { [weak self] size in
           guard let self, self.panel.isVisible else { return }
           self.resizePopover(to: size)
-        },
-        session: dropdownSession
+        }
       )
       .background { DropdownBackdrop().allowsHitTesting(false).accessibilityHidden(true) }
       .clipShape(DropdownBackdrop.shape)
     )
 
+    // Sample running apps only while the Apps tab is on screen.
+    tabObservation = tabState.$tab.dropFirst().sink { [weak self] tab in
+      guard let self, self.panel.isVisible else { return }
+      if tab == .apps {
+        self.appsModel.refreshApps()
+        self.appsModel.start()
+      } else {
+        self.appsModel.stop()
+      }
+    }
+
     stateObservation = ToggleEngine.shared.$states
       .map { $0["keepAwake"]?.isOn == true }.removeDuplicates()
       .sink { [weak self] awake in
         guard let button = self?.statusItem.button else { return }
-        button.image = SwitchGlyph.statusItemImage(keepAwake: awake)
+        button.image = DialGlyph.statusItemImage(keepAwake: awake)
         button.image?.isTemplate = true
-        button.toolTip = awake ? "ToggleDeck · Keep Awake active" : "ToggleDeck · Mac controls"
+        button.toolTip =
+          awake ? "ToggleDeck · Keep Awake active" : "ToggleDeck · Mac controls and running apps"
       }
     Task { await ToggleEngine.shared.refreshAll() }
     GlobalShortcutController.shared.start { [weak self] in self?.togglePopover() }
@@ -178,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     refreshTimer?.invalidate()
     removeClickMonitors()
     stateObservation?.cancel()
+    tabObservation?.cancel()
     GlobalShortcutController.shared.shutdown()
     ToggleEngine.shared.flushRestarts()
     Bridges.shared.shutdown()
@@ -235,6 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       Task { await PointerController.shared.refresh(clearError: false) }
       Task { await AudioController.shared.refresh(clearError: false) }
       dropdownSession.willOpen()
+      if tabState.tab == .apps {
+        appsModel.refreshApps()
+        appsModel.start()
+      }
       showPopover()
     }
   }
@@ -316,6 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func closePopover() {
+    appsModel.stop()
     panel.orderOut(nil)
     removeClickMonitors()
   }
