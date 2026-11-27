@@ -13,8 +13,11 @@ extension ToggleSpec {
   }
 
   func menuSymbol(isOn: Bool) -> String {
-    guard id == "muteOutput" else { return menuSymbol }
-    return isOn ? "speaker.slash.fill" : "speaker.wave.2.fill"
+    switch id {
+    case "muteOutput": return isOn ? "speaker.slash.fill" : "speaker.wave.2.fill"
+    case "muteHookSounds": return isOn ? "bell.slash.fill" : "bell.fill"
+    default: return menuSymbol
+    }
   }
 
   /// Filled, compact glyphs: each sits on a 26pt tile, where a thin or wide
@@ -30,6 +33,7 @@ extension ToggleSpec {
     case "wifi": return "wifi"
     case "bluetooth": return "antenna.radiowaves.left.and.right"
     case "muteOutput": return "speaker.slash.fill"
+    case "muteHookSounds": return "bell.slash.fill"
     case "lowPowerMode": return "battery.50percent"
     case "keepAwake": return "cup.and.saucer.fill"
     case "dockAutohide": return "dock.rectangle"

@@ -80,4 +80,13 @@ struct HookSoundsTests {
       FileManager.default.fileExists(atPath: marker.path, isDirectory: &isDirectory)
         && isDirectory.boolValue)
   }
+
+  /// Without its own icon the switch fell back to the Wi-Fi category glyph.
+  @Test
+  func testHookSwitchUsesBellIcons() throws {
+    let spec = try #require(Catalog.all.first { $0.id == "muteHookSounds" })
+    #expect(spec.menuSymbol(isOn: true) == "bell.slash.fill")
+    #expect(spec.menuSymbol(isOn: false) == "bell.fill")
+    #expect(spec.menuSymbol == "bell.slash.fill")
+  }
 }
