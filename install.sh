@@ -147,6 +147,6 @@ cat << EOF
 
 Installed to: $APP
 
-23 everyday switches (plus two optional Hammerspoon controls) and cursor and sound controls. Use Customize to choose your menu controls.
+23 everyday switches (plus three optional controls: two for Hammerspoon, one for the codex-spinner sound hook) and cursor and sound controls. Use Customize to choose your menu controls.
 macOS may request Automation or Bluetooth permission when a control needs it.
 EOF
