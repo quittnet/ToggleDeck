@@ -101,12 +101,15 @@ struct ToggleDeckTests {
 
   @Test
   func testCuratedCatalogHasOnlyEverydayControls() {
-    // 23 pinned by default, plus the two opt-in Hammerspoon controls.
-    #expect(Catalog.all.count == 25)
-    #expect(Catalog.byID.count == 25)
+    // 23 pinned by default, plus the two opt-in Hammerspoon controls and Mute Hook Sounds.
+    #expect(Catalog.all.count == 26)
+    #expect(Catalog.byID.count == 26)
     #expect(Catalog.defaultPinned.count == 23)
     #expect(Set(Catalog.defaultPinned) == Set(Catalog.all.filter { !$0.optIn }.map(\.id)))
-    #expect(Set(Catalog.all.filter(\.optIn).map(\.id)) == ["dockCommand", "screenshotClipboard"])
+    #expect(
+      Set(Catalog.all.filter(\.optIn).map(\.id)) == [
+        "dockCommand", "screenshotClipboard", "muteHookSounds",
+      ])
     for id in Catalog.defaultPinned { #expect(Catalog.byID[id] != nil) }
     for id in ["capsLockEscape", "autoSpellCheck", "firewall", "remoteLogin", "quarantineWarning"] {
       #expect(Catalog.byID[id] == nil)

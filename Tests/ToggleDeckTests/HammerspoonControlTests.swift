@@ -28,8 +28,8 @@ struct HammerspoonControlTests {
     }
     #expect(spec("dockCommand").category == .desktop)
     #expect(spec("screenshotClipboard").category == .screenshots)
-    // Nothing else is opt-in, so nothing else drops out of the default menu.
-    #expect(Catalog.defaultSpecs.count == Catalog.all.count - Self.ids.count)
+    // Only these and Mute Hook Sounds are opt-in, so nothing else drops out of the default menu.
+    #expect(Catalog.defaultSpecs.count == Catalog.all.count - Self.ids.count - 1)
   }
 
   @Test

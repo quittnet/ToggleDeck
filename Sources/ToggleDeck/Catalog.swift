@@ -216,6 +216,14 @@ enum Catalog {
       // OFF switch whose every write fails verification.
       req: [.automation], hardwareGated: true, kw: ["mute", "volume", "silence"]),
 
+    sh(
+      "muteHookSounds", "Mute Hook Sounds",
+      "Silences the Claude Code and Codex hook sounds in every session. Banners still appear. Needs the codex-spinner sound hook.",
+      .connections,
+      read: HookSounds.read, on: HookSounds.on, off: HookSounds.off,
+      hardwareGated: true, optIn: true, unavailable: HookSounds.unavailableNote,
+      kw: ["hooks", "claude", "codex", "notification", "quiet", "silence"]),
+
   ]
 
   static let power: [ToggleSpec] = [
