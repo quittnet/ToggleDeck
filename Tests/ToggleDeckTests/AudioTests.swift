@@ -109,7 +109,7 @@ struct AudioTests {
     #expect(audio.selectedName == "Headphones" && audio.isMuted == false)
     let headphones = engine.state("muteOutput")
     #expect(headphones.supported && !headphones.stale && !headphones.isOn)
-    await engine.toggle("muteOutput")
+    await engine.setFromControl("muteOutput", on: true)
     let muted = engine.state("muteOutput")
     #expect(muted.isOn && muted.error == nil)
     let requests = await backend.muteRequests
@@ -118,16 +118,21 @@ struct AudioTests {
   }
 
   @MainActor
-  @Test
-  func muteClickBeforeRouteNotificationUsesNewDevicesState() async {
+  @Test(arguments: [true, false])
+  func staleMuteClickKeepsItsDisplayedTarget(deviceBound: Bool) async {
     var speakers = AudioSnapshot.sample
     speakers.isMuted = true
     let backend = FakeAudioBackend(snapshot: speakers)
-    let engine = muteEngine(backend)
+    let engine = muteEngine(backend, deviceBound: deviceBound)
     await engine.refresh("muteOutput")
     _ = await backend.select("preview-headphones")
     #expect(engine.state("muteOutput").isOn)
-    await engine.toggle("muteOutput", displayedTarget: false)
+    await engine.setFromControl("muteOutput", on: false)
+    let staleRequests = await backend.muteRequests
+    #expect(staleRequests.isEmpty)
+    #expect(!engine.state("muteOutput").isOn && engine.state("muteOutput").error == nil)
+
+    await engine.setFromControl("muteOutput", on: true)
     let requests = await backend.muteRequests
     #expect(requests.count == 1 && requests.first?.0 == "preview-headphones")
     #expect(requests.first?.1 == true)
@@ -141,7 +146,7 @@ struct AudioTests {
     let engine = muteEngine(backend, deviceBound: true)
     await engine.refresh("muteOutput")
     await backend.pauseNextWrite()
-    let clicking = Task { await engine.toggle("muteOutput") }
+    let clicking = Task { await engine.setFromControl("muteOutput", on: true) }
     await backend.waitUntilWritePaused()
     _ = await backend.select("preview-headphones")
     await backend.releaseWrite()

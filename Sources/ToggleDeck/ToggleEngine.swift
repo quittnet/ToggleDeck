@@ -64,8 +64,8 @@ final class ToggleEngine: ObservableObject {
   private var revisions: [String: UInt64] = [:]
   /// Value the user last asked for. A later read that matches it retires the failure.
   private var requested: [String: Bool] = [:]
-  /// Explicit Refresh clears each existing failure on the next accepted read.
-  private var errorsToClear: Set<String> = []
+  /// Explicit Refresh can clear an existing failure on a read started after this revision.
+  private var clearErrorAfterRevision: [String: UInt64] = [:]
   private var awakeTask: Task<Void, Never>?
   /// Set when an explicit Refresh arrives while another pass is running.
   private var pendingExplicitRefresh = false
@@ -107,11 +107,11 @@ final class ToggleEngine: ObservableObject {
   private var muteToggleInProgress = false
   private var pendingMuteRefresh = false
 
-  /// The menu and Settings both toggle the active device. Another output may
-  /// have become the default before its Core Audio notification reaches us.
-  func toggle(_ id: String, displayedTarget: Bool? = nil) async {
+  /// The control supplies the selected position. A fresh read reconciles the
+  /// displayed state if the output changed before its notification arrived.
+  func setFromControl(_ id: String, on: Bool) async {
     guard id == "muteOutput", !isPreview else {
-      await set(id, on: displayedTarget ?? !state(id).isOn)
+      await set(id, on: on)
       return
     }
     guard !muteToggleInProgress, !state(id).busy else { return }
@@ -125,18 +125,19 @@ final class ToggleEngine: ObservableObject {
         if let target = await prepareMute() {
           let live = ToggleState(isOn: target.isMuted, stale: false)
           guard storeRead(id, live, startedAt: revision) else { continue }
-          guard !Task.isCancelled else { return }
-          await set(id, on: !target.isMuted, using: { _, on in await target.setMuted(on) })
+          guard !Task.isCancelled, target.isMuted != on else { return }
+          await set(id, on: on, using: { _, value in await target.setMuted(value) })
           if state(id).error != nil { await refreshMuteOutput() }
           return
         }
       }
       // Some outputs support the catalog's software mute without exposing
-      // writable HAL mute properties. Read that control before toggling it.
+      // writable HAL mute properties. Refresh that control before writing it.
       guard await refresh(id, clearError: false) else { continue }
       let current = state(id)
-      guard !Task.isCancelled, current.supported, !current.stale, !current.busy else { return }
-      await set(id, on: !current.isOn)
+      guard !Task.isCancelled, current.supported, !current.stale, !current.busy, current.isOn != on
+      else { return }
+      await set(id, on: on)
       return
     }
   }
@@ -248,13 +249,14 @@ final class ToggleEngine: ObservableObject {
     return revisions[id, default: 0]
   }
 
-  /// `clearError` is for an explicit Refresh. Automatic reads keep a failure
-  /// until the Mac reports the value the user asked for.
+  /// `clearError` lets a subsequent read dismiss existing failures after an explicit Refresh.
   func refreshAll(clearError: Bool = false) async {
     if clearError, case .scene = bannerSource { banner = nil }
     guard !isPreview else { return }
     if clearError {
-      for (id, state) in states where state.error != nil { errorsToClear.insert(id) }
+      for (id, state) in states where state.error != nil {
+        clearErrorAfterRevision[id] = revisions[id, default: 0]
+      }
     }
     guard !isRefreshing else {
       // An explicit Refresh pressed while the dropdown's automatic pass is
@@ -305,7 +307,9 @@ final class ToggleEngine: ObservableObject {
   @discardableResult
   func refresh(_ id: String, clearError: Bool = true) async -> Bool {
     guard !isPreview, let spec = Catalog.byID[id], !state(id).busy else { return false }
-    if clearError, state(id).error != nil { errorsToClear.insert(id) }
+    if clearError, state(id).error != nil {
+      clearErrorAfterRevision[id] = revisions[id, default: 0]
+    }
     let revision = beginRead(id)
     let reader = self.reader
     let value: ToggleState
@@ -322,9 +326,10 @@ final class ToggleEngine: ObservableObject {
   private func storeRead(_ id: String, _ value: ToggleState, startedAt revision: UInt64) -> Bool {
     guard revision == revisions[id], !state(id).busy else { return false }
     var next = value
-    let clearError = errorsToClear.remove(id) != nil
+    let clearError = clearErrorAfterRevision[id].map { revision > $0 } ?? false
     let matched = value.supported && !value.stale && requested[id] == value.isOn
     if clearError || matched {
+      clearErrorAfterRevision[id] = nil
       next.error = nil
       requested[id] = nil
       if bannerSource == .control(id) { banner = nil }
@@ -388,7 +393,7 @@ final class ToggleEngine: ObservableObject {
     defer { if id == "muteOutput" { finishMuteWrite() } }
     revisions[id, default: 0] += 1
     requested[id] = on
-    errorsToClear.remove(id)
+    clearErrorAfterRevision[id] = nil
 
     // Show the new position immediately; correct it if the write is rejected.
     let previous = st.isOn

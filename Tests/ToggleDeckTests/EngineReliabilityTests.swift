@@ -172,8 +172,8 @@ struct EngineReliabilityTests {
   }
 
   @MainActor
-  @Test
-  func explicitRefreshDuringAutomaticPassStillClearsTheFailure() async {
+  @Test(arguments: [false, true])
+  func queuedExplicitRefreshClearsErrorsOnTheFollowUpRead(olderReadMatches: Bool) async {
     let backend = HeldReader()
     let engine = ToggleEngine(
       reader: { spec, verifying in await backend.read(spec, verifying: verifying) },
@@ -184,6 +184,7 @@ struct EngineReliabilityTests {
     #expect(engine.state("wifi").error != nil)
     #expect(engine.banner != nil)
 
+    await backend.setWiFi(olderReadMatches)
     await backend.holdNextWiFiRead()
     let automatic = Task { await engine.refreshAll() }
     await backend.waitUntilHeld()
@@ -192,6 +193,15 @@ struct EngineReliabilityTests {
     await engine.refreshAll(clearError: true)
     await engine.refreshAll(clearError: true)
     #expect(engine.isRefreshing)
+    await backend.setWiFi(false)
+    await backend.holdNextWiFiRead()
+    await backend.release()
+    await backend.waitUntilHeld()
+    // The earlier read can resolve the failure if it actually matches the request.
+    #expect(engine.state("wifi").isOn == olderReadMatches)
+    #expect((engine.state("wifi").error == nil) == olderReadMatches)
+    #expect((engine.banner == nil) == olderReadMatches)
+
     await backend.release()
     await automatic.value
 
