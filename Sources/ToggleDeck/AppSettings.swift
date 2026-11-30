@@ -32,12 +32,8 @@ final class AppSettings: ObservableObject {
   @Published var launchAtLogin: Bool {
     didSet {
       guard managesLoginItem, !applyingLoginItem else { return }
-      // No early-out on `launchAtLogin != LoginItem.isEnabled`. That test
-      // only asks whether the plist file exists, so an agent left pointing
-      // at a stale binary path could never be rewritten — login would keep
-      // starting an old build while the switch read ON. Enabling always
-      // rewrites, and the result is read back so the UI cannot claim a
-      // write that silently failed.
+      // Enabling always rewrites the agent so it points to this bundle.
+      // Read it back so a failed write cannot leave the UI claiming success.
       LoginItem.set(launchAtLogin)
       let actual = LoginItem.isEnabled
       guard actual != launchAtLogin else { return }
@@ -137,7 +133,7 @@ final class AppSettings: ObservableObject {
 /// a stable Developer ID.
 ///
 /// The app never calls `launchctl`. launchd reads `~/Library/LaunchAgents` at
-/// login, so the plist's presence is the whole setting. Loading it into the
+/// login, so the app only needs to maintain the plist. Loading it into the
 /// current session breaks the app both ways:
 /// - `bootstrap` of a RunAtLoad job makes launchd start a second copy of the
 ///   executable immediately (launchd bypasses LaunchServices), leaving two menu
@@ -171,7 +167,15 @@ enum LoginItem {
   static var executablePath: String { Location.live.executablePath }
 
   static func isEnabled(at location: Location) -> Bool {
-    FileManager.default.fileExists(atPath: location.plistURL.path)
+    guard let data = try? Data(contentsOf: location.plistURL),
+      let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
+        as? [String: Any],
+      plist["Label"] as? String == label, plist["RunAtLoad"] as? Bool == true,
+      let arguments = plist["ProgramArguments"] as? [String], arguments.count == 1,
+      let path = arguments.first, path.hasPrefix("/")
+    else { return false }
+    return URL(fileURLWithPath: path).resolvingSymlinksInPath()
+      == URL(fileURLWithPath: location.executablePath).resolvingSymlinksInPath()
   }
 
   /// Enabling always rewrites the plist so a stale executable path is
@@ -191,7 +195,7 @@ enum LoginItem {
         let data = try? PropertyListSerialization.data(
           fromPropertyList: plist, format: .xml, options: 0)
       else { return }
-      try? data.write(to: url)
+      try? data.write(to: url, options: .atomic)
     } else {
       try? fm.removeItem(at: url)
     }

@@ -51,7 +51,8 @@ struct AudioTests {
     let backend = FakeAudioBackend()
     let audio = AudioController(
       preview: true, reader: { await backend.read() },
-      outputWriter: { await backend.select($0) }, volumeWriter: { await backend.volume($0, $1) })
+      outputWriter: { await backend.select($0) }, volumeWriter: { await backend.volume($0, $1) },
+      muteChanged: { Issue.record("A preview requested a system mute refresh.") })
     var muted = AudioSnapshot.sample
     muted.isMuted = true
     let second = AudioController.preview(snapshot: muted)
@@ -87,6 +88,95 @@ struct AudioTests {
     #expect(audio.error == nil)
     let requests = await backend.selectedRequests
     #expect(requests == ["preview-headphones", "preview-headphones"])
+  }
+
+  @MainActor
+  @Test(arguments: [true, false])
+  func muteFollowsNewOutputFromPickerOrSystemNotification(inPicker: Bool) async {
+    var speakers = AudioSnapshot.sample
+    speakers.isMuted = true
+    let backend = FakeAudioBackend(snapshot: speakers)
+    let engine = muteEngine(backend, deviceBound: true)
+    let audio = controller(backend, muteChanged: { await engine.refreshMuteOutput() })
+    await audio.refresh()
+    #expect(engine.state("muteOutput").isOn)
+    if inPicker {
+      await audio.selectOutput("preview-headphones")
+    } else {
+      _ = await backend.select("preview-headphones")
+      await audio.refresh(clearError: false)
+    }
+    #expect(audio.selectedName == "Headphones" && audio.isMuted == false)
+    let headphones = engine.state("muteOutput")
+    #expect(headphones.supported && !headphones.stale && !headphones.isOn)
+    await engine.toggle("muteOutput")
+    let muted = engine.state("muteOutput")
+    #expect(muted.isOn && muted.error == nil)
+    let requests = await backend.muteRequests
+    #expect(requests.count == 1 && requests.first?.0 == "preview-headphones")
+    #expect(requests.first?.1 == true)
+  }
+
+  @MainActor
+  @Test
+  func muteClickBeforeRouteNotificationUsesNewDevicesState() async {
+    var speakers = AudioSnapshot.sample
+    speakers.isMuted = true
+    let backend = FakeAudioBackend(snapshot: speakers)
+    let engine = muteEngine(backend)
+    await engine.refresh("muteOutput")
+    _ = await backend.select("preview-headphones")
+    #expect(engine.state("muteOutput").isOn)
+    await engine.toggle("muteOutput", displayedTarget: false)
+    let requests = await backend.muteRequests
+    #expect(requests.count == 1 && requests.first?.0 == "preview-headphones")
+    #expect(requests.first?.1 == true)
+    #expect(engine.state("muteOutput").isOn && engine.state("muteOutput").error == nil)
+  }
+
+  @MainActor
+  @Test
+  func routeSwitchBetweenMuteReadAndWriteCannotChangeReplacementOutput() async {
+    let backend = FakeAudioBackend()
+    let engine = muteEngine(backend, deviceBound: true)
+    await engine.refresh("muteOutput")
+    await backend.pauseNextWrite()
+    let clicking = Task { await engine.toggle("muteOutput") }
+    await backend.waitUntilWritePaused()
+    _ = await backend.select("preview-headphones")
+    await backend.releaseWrite()
+    await clicking.value
+    let current = await backend.read()
+    #expect(current?.selectedUID == "preview-headphones" && current?.isMuted == false)
+    let writes = await backend.muteRequests
+    #expect(writes.isEmpty)
+    let state = engine.state("muteOutput")
+    #expect(!state.isOn && state.error == "Output changed.")
+  }
+
+  @MainActor
+  @Test
+  func routeNotificationDuringFailedMuteWriteIsReplayed() async {
+    var speakers = AudioSnapshot.sample
+    speakers.isMuted = true
+    let backend = FakeAudioBackend(snapshot: speakers)
+    let engine = muteEngine(backend, deviceBound: true)
+    let audio = controller(backend, muteChanged: { await engine.refreshMuteOutput() })
+    await audio.refresh()
+    await backend.rejectNextMute("Output changed.")
+    await backend.pauseNextWrite()
+    let writing = Task { await engine.set("muteOutput", on: false) }
+    await backend.waitUntilWritePaused()
+    _ = await backend.select("preview-headphones")
+    await audio.refresh(clearError: false)
+    #expect(engine.state("muteOutput").busy)
+    await backend.releaseWrite()
+    await writing.value
+    for _ in 0..<200 where engine.state("muteOutput").isOn {
+      try? await Task.sleep(for: .milliseconds(2))
+    }
+    let state = engine.state("muteOutput")
+    #expect(!state.isOn && !state.busy && state.error == nil)
   }
 
   @MainActor
@@ -300,10 +390,24 @@ struct AudioTests {
   }
 
   @MainActor
-  private func controller(_ backend: FakeAudioBackend) -> AudioController {
+  private func muteEngine(
+    _ backend: FakeAudioBackend, deviceBound: Bool = false
+  ) -> ToggleEngine {
+    ToggleEngine(
+      reader: { _, _ in
+        let muted = await backend.read()?.isMuted
+        return ToggleState(isOn: muted ?? false, supported: muted != nil, stale: false)
+      }, writer: { _, on in await backend.mute(on) }, verificationDelay: 0,
+      prepareMute: { deviceBound ? await backend.prepareMute() : nil })
+  }
+
+  @MainActor
+  private func controller(
+    _ backend: FakeAudioBackend, muteChanged: @escaping @MainActor () async -> Void = {}
+  ) -> AudioController {
     AudioController(
       reader: { await backend.read() }, outputWriter: { await backend.select($0) },
-      volumeWriter: { await backend.volume($0, $1) })
+      volumeWriter: { await backend.volume($0, $1) }, muteChanged: muteChanged)
   }
 }
 
@@ -313,6 +417,7 @@ private actor FakeAudioBackend {
   private var unavailableAfterWrite = false
   private var volumeOverride: Double?
   private var volumeFailure: String?
+  private var muteFailure: String?
   private var pauseRead = false
   private var pauseWrite = false
   private var suspendedRead: CheckedContinuation<Void, Never>?
@@ -321,6 +426,8 @@ private actor FakeAudioBackend {
   private var writeWaiters: [CheckedContinuation<Void, Never>] = []
   private var reads = 0
   private(set) var selectedRequests: [String] = []
+  private var deviceMute: [String: Bool] = [:]
+  private(set) var muteRequests: [(String, Bool)] = []
   private(set) var volumeRequests: [(String, Double)] = []
 
   init(snapshot: AudioSnapshot? = .sample) { self.snapshot = snapshot }
@@ -329,6 +436,7 @@ private actor FakeAudioBackend {
   func setUnavailableAfterWrite(_ value: Bool) { unavailableAfterWrite = value }
   func setVolumeOverride(_ value: Double?) { volumeOverride = value }
   func setVolumeFailure(_ value: String?) { volumeFailure = value }
+  func rejectNextMute(_ failure: String) { muteFailure = failure }
   func pauseNextRead() { pauseRead = true }
   func pauseNextWrite() { pauseWrite = true }
   func counts() -> (reads: Int, outputs: Int, volumes: Int) {
@@ -355,8 +463,38 @@ private actor FakeAudioBackend {
     guard var current = snapshot, current.outputs.contains(where: { $0.uid == uid }) else {
       return "Output disconnected."
     }
-    if appliesSelection { current.selectedUID = uid }
+    if appliesSelection, current.selectedUID != uid {
+      if let oldUID = current.selectedUID { deviceMute[oldUID] = current.isMuted }
+      current.selectedUID = uid
+      current.isMuted = deviceMute[uid] ?? false
+    }
     snapshot = unavailableAfterWrite ? nil : current
+    return nil
+  }
+
+  func prepareMute() -> AudioMuteTarget? {
+    guard let uid = snapshot?.selectedUID, let muted = snapshot?.isMuted else { return nil }
+    return AudioMuteTarget(isMuted: muted) { on in await self.mute(on, uid: uid) }
+  }
+
+  func mute(_ on: Bool) async -> String? {
+    // AppleScript resolves the default device when its command executes.
+    await waitForWrite()
+    if let failure = muteFailure {
+      muteFailure = nil
+      return failure
+    }
+    guard let uid = snapshot?.selectedUID else { return "Output disconnected." }
+    muteRequests.append((uid, on))
+    snapshot?.isMuted = on
+    return nil
+  }
+
+  private func mute(_ on: Bool, uid: String) async -> String? {
+    await waitForWrite()
+    guard snapshot?.selectedUID == uid else { return "Output changed." }
+    muteRequests.append((uid, on))
+    snapshot?.isMuted = on
     return nil
   }
 

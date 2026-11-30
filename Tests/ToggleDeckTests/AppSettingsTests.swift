@@ -124,7 +124,22 @@ struct LoginItemTests {
       var stale = location
       stale.executablePath = "/old/build/ToggleDeck"
       LoginItem.set(true, at: stale)
+      #expect(!LoginItem.isEnabled(at: location))
       LoginItem.set(true, at: location)
+      let plist = try readPlist(location)
+      #expect(plist["ProgramArguments"] as? [String] == [location.executablePath])
+    }
+  }
+
+  @Test
+  func testMalformedAgentCanBeRepaired() throws {
+    try withLocation(path: "/Volumes/Work & Home/ToggleDeck") { location in
+      try FileManager.default.createDirectory(
+        at: location.directory, withIntermediateDirectories: true)
+      try Data("<plist><string>Work & Home</string></plist>".utf8).write(to: location.plistURL)
+      #expect(!LoginItem.isEnabled(at: location))
+      LoginItem.set(true, at: location)
+      #expect(LoginItem.isEnabled(at: location))
       let plist = try readPlist(location)
       #expect(plist["ProgramArguments"] as? [String] == [location.executablePath])
     }

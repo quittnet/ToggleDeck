@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// One switch a scene sets, and the position it sets it to.
@@ -88,14 +89,14 @@ final class SceneStore: ObservableObject {
 
   func remove(_ id: UUID) { scenes.removeAll { $0.id == id } }
 
-  /// Adds a switch set to the opposite of where it is now, so a new entry
-  /// changes something the first time the scene runs.
+  /// Adds a switch set to the opposite of its confirmed position, or On if unknown.
   func addTarget(_ switchID: String, to sceneID: UUID, engine: ToggleEngine) {
     guard Catalog.byID[switchID] != nil,
       let index = scenes.firstIndex(where: { $0.id == sceneID }),
       !scenes[index].contains(switchID)
     else { return }
-    scenes[index].targets.append(SceneTarget(id: switchID, on: !engine.state(switchID).isOn))
+    let current = Self.confirmedPosition(switchID, engine: engine) ?? false
+    scenes[index].targets.append(SceneTarget(id: switchID, on: !current))
   }
 
   func removeTarget(_ switchID: String, from sceneID: UUID) {
@@ -103,44 +104,49 @@ final class SceneStore: ObservableObject {
     scenes[index].targets.removeAll { $0.id == switchID }
   }
 
-  /// Copies every readable switch's current position into the scene.
+  /// Copies the current position of each switch whose position is confirmed.
   func capture(_ sceneID: UUID, engine: ToggleEngine) {
     guard let index = scenes.firstIndex(where: { $0.id == sceneID }) else { return }
     for (position, target) in scenes[index].targets.enumerated() {
-      let state = engine.state(target.id)
-      guard state.supported, !state.stale else { continue }
-      scenes[index].targets[position].on = state.isOn
+      guard let on = Self.confirmedPosition(target.id, engine: engine) else { continue }
+      scenes[index].targets[position].on = on
     }
   }
 
   // MARK: Applying
 
-  /// Switches whose known position differs from the scene's. Unknown or
-  /// unsupported switches are left out rather than guessed at.
+  private static func confirmedPosition(_ id: String, engine: ToggleEngine) -> Bool? {
+    let state = engine.state(id)
+    guard Catalog.byID[id] != nil, state.supported, !state.stale, !state.busy,
+      !state.positionUnconfirmed
+    else { return nil }
+    return state.isOn
+  }
+
+  /// Switches available to write whose confirmed position differs from the scene's.
   static func pendingChanges(_ scene: DeckScene, engine: ToggleEngine) -> [SceneTarget] {
     scene.targets.filter { target in
-      let state = engine.state(target.id)
-      return Catalog.byID[target.id] != nil && state.supported && !state.stale
-        && state.isOn != target.on
+      guard let on = confirmedPosition(target.id, engine: engine) else { return false }
+      return on != target.on
     }
   }
 
-  /// True when every switch the scene sets is readable and already in place.
+  /// True when every switch the scene sets is confirmed in place.
   static func isActive(_ scene: DeckScene, engine: ToggleEngine) -> Bool {
     !scene.targets.isEmpty
-      && scene.targets.allSatisfy { target in
-        let state = engine.state(target.id)
-        return state.supported && !state.stale && state.isOn == target.on
-      }
+      && scene.targets.allSatisfy { confirmedPosition($0.id, engine: engine) == $0.on }
   }
 
   func apply(_ scene: DeckScene, engine: ToggleEngine) async {
     guard applying == nil else { return }
     applying = scene.id
     defer { applying = nil }
+    let bannerRevision = engine.bannerRevision
 
-    // A switch not yet read cannot be written, so read it first.
-    for target in scene.targets where engine.state(target.id).stale {
+    // Confirm unread positions and cached fallbacks before planning writes.
+    for target in scene.targets {
+      let state = engine.state(target.id)
+      guard state.stale || state.positionUnconfirmed else { continue }
       await engine.refresh(target.id, clearError: false)
     }
     let changes = Self.pendingChanges(scene, engine: engine)
@@ -151,32 +157,33 @@ final class SceneStore: ObservableObject {
     // after, so two authorization prompts never stack.
     await withTaskGroup(of: Void.self) { group in
       for target in changes where !needsAdmin.contains(target.id) {
-        group.addTask { await engine.set(target.id, on: target.on) }
+        group.addTask { await engine.set(target.id, on: target.on, showErrorBanner: false) }
       }
     }
     for target in changes where needsAdmin.contains(target.id) {
-      await engine.set(target.id, on: target.on)
+      await engine.set(target.id, on: target.on, showErrorBanner: false)
     }
 
-    // `set` skips busy, unreadable, or unsupported switches without an error,
-    // and a rejected write only names itself. Say which switches the scene
-    // could not put in place, so a partial scene never looks complete.
+    // Recheck each target after the scene's writes have verified. A separate
+    // write may still be in flight, and its optimistic position is provisional.
     let unchanged = Self.unchangedTargets(scene, engine: engine)
-    if let message = Self.unchangedMessage(scene, unchanged: unchanged) {
-      engine.reportSummary(message)
+    let includesUnconfirmedPosition = unchanged.contains {
+      let state = engine.state($0.id)
+      return state.busy || state.positionUnconfirmed
     }
+    let message = Self.unchangedMessage(
+      scene, unchanged: unchanged, includesUnconfirmedPosition: includesUnconfirmedPosition)
+    engine.reportSceneResult(message, for: scene.id, since: bannerRevision)
   }
 
-  /// The scene's switches that are not in the scene's position after applying.
+  /// The scene's switches without a confirmed match.
   static func unchangedTargets(_ scene: DeckScene, engine: ToggleEngine) -> [SceneTarget] {
-    scene.targets.filter { target in
-      let state = engine.state(target.id)
-      return Catalog.byID[target.id] == nil || !state.supported || state.stale
-        || state.isOn != target.on
-    }
+    scene.targets.filter { confirmedPosition($0.id, engine: engine) != $0.on }
   }
 
-  static func unchangedMessage(_ scene: DeckScene, unchanged: [SceneTarget]) -> String? {
+  static func unchangedMessage(
+    _ scene: DeckScene, unchanged: [SceneTarget], includesUnconfirmedPosition: Bool = false
+  ) -> String? {
     guard !unchanged.isEmpty else { return nil }
     let names = unchanged.map { Catalog.byID[$0.id]?.title ?? $0.id }
     let listed =
@@ -184,7 +191,8 @@ final class SceneStore: ObservableObject {
       ? names.joined(separator: " and ")
       : "\(names[0]), \(names[1]) and \(names.count - 2) more"
     let total = scene.targets.count
+    let result = includesUnconfirmedPosition ? "not confirmed" : "not changed"
     return
-      "\(scene.name): \(unchanged.count) of \(total) \(total == 1 ? "switch" : "switches") not changed (\(listed))."
+      "\(scene.name): \(unchanged.count) of \(total) \(total == 1 ? "switch" : "switches") \(result) (\(listed))."
   }
 }

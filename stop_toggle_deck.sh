@@ -10,8 +10,20 @@ for arg in "$@"; do
     fi
 done
 
-if pkill -x ToggleDeck 2>/dev/null; then
-    echo "ToggleDeck stopped."
-else
+process_uid="$(id -u)"
+if ! pgrep -u "$process_uid" -x ToggleDeck >/dev/null 2>&1; then
     echo "ToggleDeck was not running."
+    exit 0
 fi
+
+pkill -u "$process_uid" -x ToggleDeck 2>/dev/null || true
+# Wait for SIGTERM to take effect before a caller replaces or reopens the bundle.
+for _ in $(seq 1 100); do
+    pgrep -u "$process_uid" -x ToggleDeck >/dev/null 2>&1 || break
+    sleep 0.1
+done
+if pgrep -u "$process_uid" -x ToggleDeck >/dev/null 2>&1; then
+    echo "ToggleDeck is still running. Quit the app and try again." >&2
+    exit 1
+fi
+echo "ToggleDeck stopped."

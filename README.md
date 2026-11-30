@@ -102,7 +102,7 @@ bash stop_toggle_deck.sh
 bash install.sh --no-login-item
 ```
 
-The installer builds and verifies a staged bundle before replacing the installed app. It retains the previous bundle under `.backups/`. Existing login configuration is preserved when using `--no-login-item`.
+The installer builds and verifies a staged bundle before replacing the installed app. It retains the previous bundle under `.backups/`, or under `~/Applications/.ToggleDeck-backups/` when the checkout and the app are on different volumes. Existing login configuration is preserved when using `--no-login-item`.
 
 ## Checks
 

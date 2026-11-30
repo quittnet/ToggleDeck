@@ -468,7 +468,7 @@ struct DropdownView: View {
         showDescriptions: settings.showDescriptions, isFocused: showsFocus(spec.id),
         snapshot: snapshotSearch != nil, trailingReserve: browsing ? pinWidth : 0
       ) {
-        Task { await engine.set(spec.id, on: !engine.state(spec.id).isOn) }
+        Task { await engine.toggle(spec.id) }
       }
       .focused($focusedControl, equals: spec.id)
       .contextMenu { ControlContextMenu(spec: spec, engine: engine, settings: settings) }

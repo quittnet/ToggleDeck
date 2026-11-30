@@ -13,7 +13,7 @@ final class PointerController: ObservableObject {
   @Published private(set) var error: String?
 
   typealias Reader = @Sendable () async -> PointerSettings?
-  typealias Writer = @Sendable (PointerSettings) async -> String?
+  typealias Writer = @Sendable (PointerChange) async -> String?
   private let reader: Reader
   private let writer: Writer
   private let isPreview: Bool
@@ -27,8 +27,8 @@ final class PointerController: ObservableObject {
     self.reader =
       reader ?? { await Task.detached { AccessibilitySystemSettings.readPointer() }.value }
     self.writer =
-      writer ?? { settings in
-        await Task.detached { AccessibilitySystemSettings.writePointer(settings) }.value
+      writer ?? { change in
+        await Task.detached { AccessibilitySystemSettings.writePointer(change) }.value
       }
     if preview {
       isLoading = false
@@ -75,7 +75,7 @@ final class PointerController: ObservableObject {
     if clearError || changed { error = nil }
   }
 
-  func apply(_ requested: PointerSettings) async {
+  func apply(_ requested: PointerChange) async {
     guard !Task.isCancelled, !isLoading, !isApplying, available else { return }
     guard requested.isValid else {
       error = "Choose a pointer size between 100% and 400%."
@@ -86,7 +86,7 @@ final class PointerController: ObservableObject {
     // read-back also corrects the stale value.
     revision += 1
     if isPreview {
-      settings = requested
+      settings = requested.applying(to: settings)
       error = nil
       return
     }
@@ -114,7 +114,7 @@ final class PointerController: ObservableObject {
       return
     }
     settings = actual
-    guard actual.matches(requested) else {
+    guard requested.matches(actual) else {
       error = "macOS did not apply those pointer settings. Refresh or open Pointer Settings."
       return
     }

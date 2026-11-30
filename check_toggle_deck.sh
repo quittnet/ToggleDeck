@@ -5,7 +5,7 @@ cd "$SCRIPT_DIR"
 swift format lint --strict --recursive Sources Tests
 # One file per invocation: `bash -n a b c` checks only `a` and passes the rest
 # to it as arguments.
-for script in install.sh launch_toggle_deck.sh stop_toggle_deck.sh check_toggle_deck.sh; do
+for script in install.sh install_support.sh launch_toggle_deck.sh stop_toggle_deck.sh check_toggle_deck.sh; do
     bash -n "$script"
 done
 # Some Command Line Tools releases omit the Testing macro search path.
