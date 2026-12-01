@@ -88,7 +88,7 @@ A saved default menu adds this control on upgrade. Custom menu order and intenti
 
 ## New in 2.10
 
-- Dock Needs Command makes the Dock appear only while you hold Command with the pointer at the bottom of the screen. It drives a Hammerspoon script that keeps `Z.commandDock` (an event tap and a `stop()` function) and loads the `command-dock` module, through Hammerspoon's `hs` command-line tool. The switch reads whether that script is running, turning it off stops it, and turning it on loads it again. It is unavailable when Hammerspoon is not running, the `hs` tool is missing, or the script is not loaded. Hammerspoon starts the script again when it reloads or restarts, so the switch returns to on then. Keep Auto-Hide Dock on. The control is not pinned by default; pin it in Customize.
+- Dock Needs Command guards exposed bottom edges. Hold Command to reach the edge and reveal an auto-hidden Dock. You can release Command before clicking the Dock. It drives a Hammerspoon script that keeps `Z.commandDock` (an event tap and a `stop()` function) and loads the `command-dock` module, through Hammerspoon's `hs` command-line tool. The switch reads whether that script is running, turning it off stops it, and turning it on loads it again. It is unavailable when Hammerspoon is not running, the `hs` tool is missing, or the script is not loaded. Hammerspoon starts the script again when it reloads or restarts, so the switch returns to on then. Keep Auto-Hide Dock on. The control is not pinned by default; pin it in Customize.
 
 ## New in 2.9
 
@@ -145,6 +145,6 @@ Accepted values are `1/0`, `true/false`, `on/off`, and `yes/no`. Invalid values 
 
 A flag that is missing its value, or an argument ToggleDeck does not recognise, prints the usage text to stderr and exits 2. It does not fall through to the menu bar app.
 
-macOS may request Automation or Bluetooth access when a control needs it. Low Power Mode first tries the exact `pmset -a lowpowermode 0/1` commands through noninteractive sudo. If your account already permits those commands without a password, the toggle needs no prompt. Otherwise, it falls back to macOS administrator authorization. ToggleDeck does not create or modify sudo rules. Some preferences require the affected service to restart or the user to log out, as indicated beside the control.
+macOS may request Automation or Bluetooth access when a control needs it. Low Power Mode shows the current power source’s setting. Changing it updates both battery and power adapter profiles. ToggleDeck first tries the exact `pmset -a lowpowermode 0/1` commands through noninteractive sudo. If your account already permits those commands without a password, the toggle needs no prompt. Otherwise, it falls back to macOS administrator authorization. ToggleDeck does not create or modify sudo rules. Some preferences require the affected service to restart or the user to log out, as indicated beside the control.
 
 Night Shift and True Tone retain the existing private CoreBrightness integration, so availability can change with macOS updates.
