@@ -49,13 +49,16 @@ struct GlobalShortcutView: View {
     .onChange(of: controller.shortcut) { _, _ in loadSavedShortcut() }
   }
 
-  private var status: String? {
+  private var status: String {
+    if let error = controller.statusError {
+      let state = controller.activeShortcut == nil ? "inactive" : "active"
+      return "\(controller.shortcut.displayName) is \(state). \(error)"
+    }
     if !controller.enabled { return "Shortcut disabled." }
     if let active = controller.activeShortcut {
       return "\(active.displayName) opens or closes ToggleDeck from any app."
     }
-    if controller.error == nil { return "Open or close ToggleDeck while using another app." }
-    return nil
+    return "Open or close ToggleDeck while using another app."
   }
 
   private var shortcutRow: some View {
@@ -70,7 +73,7 @@ struct GlobalShortcutView: View {
           Text("Include Control or Command to avoid interrupting typing.")
             .font(DeckStyle.caption).foregroundStyle(.secondary)
         }
-        if let error = controller.error {
+        if let error = controller.error(for: draft) {
           Text(error).font(DeckStyle.caption).foregroundStyle(.red)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -82,7 +85,7 @@ struct GlobalShortcutView: View {
         controller.update(.default)
       }
       Button("Use Shortcut") { controller.update(draft) }
-        .disabled(!draft.isValid || (draft == controller.shortcut && controller.error == nil))
+        .disabled(!controller.canApply(draft))
     }
     .settingsRowPadding()
   }

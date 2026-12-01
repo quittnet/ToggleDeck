@@ -119,7 +119,9 @@ final class GlobalShortcutController: ObservableObject {
   @Published private(set) var enabled: Bool
   @Published private(set) var shortcut: GlobalShortcut
   @Published private(set) var activeShortcut: GlobalShortcut?
-  @Published private(set) var error: String?
+  @Published private(set) var statusError: String?
+  @Published private var rejectedDraft: (shortcut: GlobalShortcut, message: String)?
+  var error: String? { rejectedDraft?.message ?? statusError }
 
   private let store: UserDefaults?
   private let backend: GlobalShortcutBackend
@@ -148,12 +150,22 @@ final class GlobalShortcutController: ObservableObject {
     GlobalShortcutController(store: nil, backend: .preview)
   }
 
+  func error(for draft: GlobalShortcut) -> String? {
+    guard let rejectedDraft, rejectedDraft.shortcut == draft else { return nil }
+    return rejectedDraft.message
+  }
+
+  func canApply(_ draft: GlobalShortcut) -> Bool {
+    draft.isValid && (draft != shortcut || needsRegistration)
+  }
+
+  private var needsRegistration: Bool { running && enabled && registration == nil }
+
   func start(action: @escaping GlobalShortcutBackend.Action) {
     self.action = action
     running = true
     cleanRetiredRegistrations()
-    guard enabled, registration == nil else { return }
-    _ = activate(shortcut)
+    if needsRegistration { _ = activateSavedShortcut() }
   }
 
   func shutdown() {
@@ -162,7 +174,7 @@ final class GlobalShortcutController: ObservableObject {
     if let registration {
       if let failure = registration.unregister() {
         retired.append(registration)
-        error = failure
+        statusError = failure
       }
     }
     registration = nil
@@ -174,14 +186,14 @@ final class GlobalShortcutController: ObservableObject {
   @discardableResult
   func setEnabled(_ requested: Bool) -> Bool {
     if requested == enabled {
-      if requested, running, registration == nil { return activate(shortcut) }
+      if needsRegistration { return activateSavedShortcut() }
       return true
     }
     if requested {
-      guard !running || activate(shortcut) else { return false }
+      guard !running || activateSavedShortcut() else { return false }
     } else if let registration {
       if let failure = registration.unregister() {
-        error = failure
+        statusError = failure
         return false
       }
       self.registration = nil
@@ -189,7 +201,8 @@ final class GlobalShortcutController: ObservableObject {
       activeGeneration = nil
     }
     enabled = requested
-    error = nil
+    statusError = nil
+    rejectedDraft = nil
     persist()
     return true
   }
@@ -199,21 +212,27 @@ final class GlobalShortcutController: ObservableObject {
   @discardableResult
   func update(_ requested: GlobalShortcut) -> Bool {
     guard requested.isValid else {
-      error = "Include Control or Command in the shortcut."
+      rejectedDraft = (requested, "Include Control or Command in the shortcut.")
       return false
     }
-    if running && enabled {
-      if requested != activeShortcut {
-        guard activate(requested) else { return false }
-      }
+    guard requested != shortcut else { return !needsRegistration || activateSavedShortcut() }
+    if running, enabled, let failure = activate(requested) {
+      rejectedDraft = (requested, failure)
+      return false
     }
     shortcut = requested
-    error = nil
+    statusError = nil
+    rejectedDraft = nil
     persist()
     return true
   }
 
-  private func activate(_ requested: GlobalShortcut) -> Bool {
+  private func activateSavedShortcut() -> Bool {
+    statusError = activate(shortcut)
+    return statusError == nil
+  }
+
+  private func activate(_ requested: GlobalShortcut) -> String? {
     nextGeneration &+= 1
     let generation = nextGeneration
     let result = backend.register(requested) { [weak self] in
@@ -224,19 +243,16 @@ final class GlobalShortcutController: ObservableObject {
     }
     switch result {
     case .failure(let failure):
-      error = failure.message
-      return false
+      return failure.message
     case .success(let replacement):
       if let registration, let failure = registration.unregister() {
         if replacement.unregister() != nil { retired.append(replacement) }
-        error = failure
-        return false
+        return failure
       }
       registration = replacement
       activeShortcut = requested
       activeGeneration = generation
-      error = nil
-      return true
+      return nil
     }
   }
 

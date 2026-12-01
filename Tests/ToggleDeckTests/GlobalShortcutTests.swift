@@ -118,15 +118,27 @@ struct GlobalShortcutTests {
       let counter = ShortcutCounter()
       controller.start { counter.value += 1 }
       fake.registrationFailure = "That shortcut is already in use."
-      #expect(!controller.update(GlobalShortcut(key: .q, modifiers: .command)))
+      let rejected = GlobalShortcut(key: .q, modifiers: .command)
+      let otherDraft = GlobalShortcut(key: .r, modifiers: .command)
+      #expect(!controller.update(rejected))
       #expect(controller.shortcut == original)
       #expect(controller.activeShortcut == original)
       #expect(controller.error == "That shortcut is already in use.")
+      #expect(controller.error(for: rejected) == "That shortcut is already in use.")
+      #expect(controller.error(for: otherDraft) == nil)
+      #expect(controller.error(for: original) == nil)
+      #expect(!controller.canApply(original))
+      #expect(controller.canApply(otherDraft))
       #expect(fake.registered.count == 1)
       #expect(fake.unregistered.isEmpty)
       #expect(GlobalShortcutController(store: store, backend: fake.backend).shortcut == original)
       fake.fireHistorical(1)
       #expect(counter.value == 1)
+      fake.registrationFailure = nil
+      #expect(controller.update(rejected))
+      #expect(controller.error(for: rejected) == nil)
+      #expect(controller.activeShortcut == rejected)
+      #expect(fake.attempted == [original, rejected, rejected])
       controller.shutdown()
     }
   }
@@ -190,6 +202,7 @@ struct GlobalShortcutTests {
       #expect(controller.activeShortcut == nil)
       #expect(fake.registered.isEmpty)
       #expect(!GlobalShortcutController(store: store, backend: fake.backend).enabled)
+      #expect(!controller.canApply(controller.shortcut))
       fake.fireHistorical(1)
       #expect(counter.value == 0)
       #expect(controller.setEnabled(true))
@@ -217,13 +230,43 @@ struct GlobalShortcutTests {
       #expect(controller.activeShortcut == nil)
       #expect(controller.error == "Reserved by another app.")
       #expect(!GlobalShortcutController(store: store, backend: fake.backend).enabled)
+      #expect(!controller.canApply(controller.shortcut))
+      #expect(controller.update(controller.shortcut))
+      #expect(fake.attempted == [.default])
+      #expect(controller.statusError == "Reserved by another app.")
+      #expect(controller.error(for: .default) == nil)
       fake.registrationFailure = nil
       #expect(controller.setEnabled(true))
+      #expect(fake.attempted == [.default, .default])
       #expect(controller.enabled)
       #expect(controller.activeShortcut == .default)
       #expect(controller.error == nil)
       controller.shutdown()
     }
+  }
+
+  @MainActor
+  @Test
+  func testFailedStartupOffersRegistrationRetryForSavedShortcut() {
+    let fake = FakeGlobalShortcutRegistrar()
+    let controller = GlobalShortcutController(store: nil, backend: fake.backend)
+    fake.registrationFailure = "Reserved by another app."
+    controller.start(action: {})
+    #expect(controller.enabled)
+    #expect(controller.activeShortcut == nil)
+    #expect(controller.canApply(.default))
+    let draft = GlobalShortcut(key: .r, modifiers: .control)
+    fake.registrationFailure = "Draft is reserved."
+    #expect(!controller.update(draft))
+    #expect(controller.error(for: draft) == "Draft is reserved.")
+    #expect(controller.statusError == "Reserved by another app.")
+    fake.registrationFailure = nil
+    #expect(controller.update(.default))
+    #expect(fake.attempted == [.default, draft, .default])
+    #expect(controller.activeShortcut == .default)
+    #expect(controller.statusError == nil)
+    #expect(!controller.canApply(.default))
+    controller.shutdown()
   }
 
   @MainActor
