@@ -23,6 +23,8 @@ struct NativePowerAssertionDriver: PowerAssertionDriver {
 /// Assertions belong to this process. macOS releases them even after a crash
 /// or SIGTERM, so there is no independent caffeinate child to leave running.
 final class KeepAwakeController: @unchecked Sendable {
+  private static let partialFailure =
+    "Keep Awake is partially active. Turn it off before trying again."
   private let lock = NSLock()
   private let driver: any PowerAssertionDriver
   private var assertions: [IOPMAssertionID] = []
@@ -43,11 +45,11 @@ final class KeepAwakeController: @unchecked Sendable {
 
     if !on {
       assertions = assertions.filter { !driver.release($0) }
-      return assertions.isEmpty ? nil : "Could not release Keep Awake. Quit ToggleDeck to stop it."
+      return assertions.isEmpty
+        ? nil : "Keep Awake is still active. Try Stop again or quit ToggleDeck."
     }
     if !assertions.isEmpty {
-      return assertions.count == 2
-        ? nil : "Keep Awake is partially active. Turn it off before trying again."
+      return assertions.count == 2 ? nil : Self.partialFailure
     }
     for type in [
       kIOPMAssertionTypePreventUserIdleDisplaySleep,
@@ -55,7 +57,7 @@ final class KeepAwakeController: @unchecked Sendable {
     ] {
       guard let id = driver.create(type) else {
         assertions = assertions.filter { !driver.release($0) }
-        return "macOS could not enable Keep Awake."
+        return assertions.isEmpty ? "macOS could not enable Keep Awake." : Self.partialFailure
       }
       assertions.append(id)
     }

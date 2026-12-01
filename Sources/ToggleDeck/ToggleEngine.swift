@@ -66,18 +66,23 @@ final class ToggleEngine: ObservableObject {
   private var requested: [String: Bool] = [:]
   /// Explicit Refresh can clear an existing failure on a read started after this revision.
   private var clearErrorAfterRevision: [String: UInt64] = [:]
+  private let sleepForAwakeDuration: @Sendable (Duration) async throws -> Void
   private var awakeTask: Task<Void, Never>?
   /// Set when an explicit Refresh arrives while another pass is running.
   private var pendingExplicitRefresh = false
 
   init(
     preview: Bool = false, reader: Reader? = nil, writer: Writer? = nil,
-    verificationDelay: UInt64 = 350_000_000, prepareMute: MuteReader? = nil
+    verificationDelay: UInt64 = 350_000_000, prepareMute: MuteReader? = nil,
+    sleepForAwakeDuration: @escaping @Sendable (Duration) async throws -> Void = {
+      try await Task.sleep(for: $0)
+    }
   ) {
     self.prepareMute = prepareMute
     self.reader = reader
     self.writer = writer
     self.verificationDelay = verificationDelay
+    self.sleepForAwakeDuration = sleepForAwakeDuration
     isPreview = preview
     for spec in Catalog.all {
       states[spec.id] =
@@ -350,13 +355,17 @@ final class ToggleEngine: ObservableObject {
     awakeTask?.cancel()
     keepAwakeUntil = duration.map { Date().addingTimeInterval($0) }
     guard let duration, let deadline = keepAwakeUntil else { return }
-    awakeTask = Task { [weak self] in
-      do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+    awakeTask = Task { [weak self, sleepForAwakeDuration] in
+      do { try await sleepForAwakeDuration(.seconds(duration)) } catch { return }
       guard let self else { return }
       while self.state("keepAwake").busy {
         do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       }
       guard self.keepAwakeUntil == deadline, !Task.isCancelled else { return }
+      // The timer has fired even if macOS refuses to release an assertion.
+      // Detach it before the write so clearing the deadline cannot cancel verification.
+      self.awakeTask = nil
+      self.keepAwakeUntil = nil
       await self.set("keepAwake", on: false)
     }
   }
@@ -416,6 +425,16 @@ final class ToggleEngine: ObservableObject {
       s.busy = false
       s.error = failure
       s.positionUnconfirmed = true
+      if id == "keepAwake" {
+        // A failed rollback can leave one assertion active after an enable from Off.
+        let actual = await reader?(spec, true) ?? Self.read(spec, verifyingWrite: true)
+        if actual.supported, !actual.stale {
+          s.isOn = actual.isOn
+          s.positionUnconfirmed = false
+        }
+        // An active assertion alone cannot confirm that both were acquired.
+        if on { requested[id] = nil }
+      }
       revisions[id, default: 0] += 1
       states[id] = s
       if showErrorBanner { showBanner("\(spec.title): \(failure)", source: .control(id)) }

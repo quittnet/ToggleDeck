@@ -294,12 +294,12 @@ struct ToggleDeckTests {
   @Test
   func testKeepAwakeDoesNotReportSuccessAfterFailedRollback() {
     let driver = FakePowerDriver(failSecondCreate: true)
-    driver.failRelease = true
+    driver.failedReleaseIDs = [1]
     let controller = KeepAwakeController(driver: driver)
     #expect(controller.set(true) != nil)
     #expect(controller.set(true) != nil)
     #expect(driver.active.count == 1)
-    driver.failRelease = false
+    driver.failedReleaseIDs = []
     #expect(controller.set(false) == nil)
   }
 
@@ -308,12 +308,77 @@ struct ToggleDeckTests {
     let driver = FakePowerDriver()
     let controller = KeepAwakeController(driver: driver)
     #expect(controller.set(true) == nil)
-    driver.failRelease = true
+    driver.failedReleaseIDs = [1, 2]
     #expect(controller.set(false) != nil)
     #expect(controller.isOn)
-    driver.failRelease = false
+    driver.failedReleaseIDs = []
     #expect(controller.set(false) == nil)
     #expect(!(controller.isOn))
+  }
+
+  @MainActor
+  @Test
+  func testKeepAwakeExpiryRetainsFailedAssertionUntilStopIsRetried() async throws {
+    let driver = FakePowerDriver()
+    driver.failedReleaseIDs = [2]
+    let controller = KeepAwakeController(driver: driver)
+    let (timer, expiry) = AsyncStream<Void>.makeStream()
+    let engine = ToggleEngine(
+      reader: { _, _ in ToggleState(isOn: controller.isOn, stale: false) },
+      writer: { _, on in controller.set(on) }, verificationDelay: 0,
+      sleepForAwakeDuration: { duration in
+        #expect(duration == .seconds(900))
+        var ticks = timer.makeAsyncIterator()
+        _ = await ticks.next()
+      })
+    await engine.refresh("keepAwake")
+    await engine.keepAwake(for: 900)
+    #expect(engine.keepAwakeUntil != nil)
+    #expect(driver.active == [1, 2])
+
+    expiry.finish()
+    let timeout = ContinuousClock.now.advanced(by: .seconds(2))
+    while engine.state("keepAwake").error == nil, ContinuousClock.now < timeout {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(engine.keepAwakeUntil == nil)
+    #expect(engine.state("keepAwake").isOn)
+    #expect(engine.state("keepAwake").error?.contains("Try Stop again") == true)
+    #expect(!engine.state("keepAwake").positionUnconfirmed)
+    #expect(driver.active == [2])
+
+    driver.failedReleaseIDs = []
+    await engine.set("keepAwake", on: false)
+    #expect(driver.active.isEmpty)
+    #expect(!engine.state("keepAwake").isOn)
+    #expect(engine.state("keepAwake").error == nil)
+    #expect(engine.banner == nil)
+  }
+
+  @MainActor
+  @Test
+  func testKeepAwakeFailedRollbackShowsRetainedAssertionAndAllowsStop() async {
+    let driver = FakePowerDriver(failSecondCreate: true)
+    driver.failedReleaseIDs = [1]
+    let controller = KeepAwakeController(driver: driver)
+    let engine = ToggleEngine(
+      reader: { _, _ in ToggleState(isOn: controller.isOn, stale: false) },
+      writer: { _, on in controller.set(on) }, verificationDelay: 0)
+    await engine.refresh("keepAwake")
+    await engine.keepAwake(for: 900)
+    #expect(driver.active == [1])
+    #expect(engine.state("keepAwake").isOn)
+    #expect(engine.state("keepAwake").error?.contains("partially active") == true)
+    #expect(!engine.state("keepAwake").positionUnconfirmed)
+    #expect(engine.keepAwakeUntil == nil)
+    await engine.refresh("keepAwake", clearError: false)
+    #expect(engine.state("keepAwake").error != nil)
+
+    driver.failedReleaseIDs = []
+    await engine.set("keepAwake", on: false)
+    #expect(driver.active.isEmpty)
+    #expect(!engine.state("keepAwake").isOn)
+    #expect(engine.state("keepAwake").error == nil)
   }
 
   @Test
@@ -329,7 +394,7 @@ struct ToggleDeckTests {
 /// Access is serialized by KeepAwakeController; tests inspect it after calls finish.
 private final class FakePowerDriver: PowerAssertionDriver, @unchecked Sendable {
   var active = Set<IOPMAssertionID>()
-  var failRelease = false
+  var failedReleaseIDs = Set<IOPMAssertionID>()
   private var nextID: IOPMAssertionID = 0
   private let failSecondCreate: Bool
 
@@ -343,7 +408,7 @@ private final class FakePowerDriver: PowerAssertionDriver, @unchecked Sendable {
   }
 
   func release(_ id: IOPMAssertionID) -> Bool {
-    if failRelease { return false }
+    if failedReleaseIDs.contains(id) { return false }
     active.remove(id)
     return true
   }

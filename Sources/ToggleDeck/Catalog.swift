@@ -237,7 +237,8 @@ enum Catalog {
 
     br(
       "keepAwake", "Keep Awake",
-      "Keeps the screen and Mac awake until you turn it off or quit ToggleDeck.", .power,
+      "Keeps the screen and Mac awake until the timer ends, you turn it off, or you quit ToggleDeck.",
+      .power,
       .caffeinate, kw: ["caffeinate", "insomnia", "no sleep", "amphetamine"]),
 
   ]
