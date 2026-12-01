@@ -365,6 +365,7 @@ final class Bridges: @unchecked Sendable {
 
   func supported(_ bridge: Bridge) -> Bool {
     switch bridge {
+    case .hookSounds: return true  // read() already checked the registration.
     case .bluetooth: return bluetoothSupported()
     case .nightShift: return nightShiftSupported()
     case .trueTone: return trueToneSupported()
@@ -377,6 +378,7 @@ final class Bridges: @unchecked Sendable {
 
   func read(_ bridge: Bridge) -> Bool? {
     switch bridge {
+    case .hookSounds: return HookSounds.current.read()
     case .bluetooth: return bluetoothIsOn()
     case .nightShift: return nightShiftIsOn()
     case .trueTone: return trueToneIsOn()
@@ -389,6 +391,7 @@ final class Bridges: @unchecked Sendable {
 
   func write(_ bridge: Bridge, on: Bool) -> String? {
     switch bridge {
+    case .hookSounds: return HookSounds.current.write(on)
     case .bluetooth: return setBluetooth(on)
     case .nightShift: return setNightShift(on)
     case .trueTone: return setTrueTone(on)

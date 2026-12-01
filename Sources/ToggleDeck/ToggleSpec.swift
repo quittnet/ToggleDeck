@@ -177,6 +177,7 @@ struct DefaultsBacking: Sendable {
 
 /// Custom bridges that cannot be expressed as a preference write.
 enum Bridge: String, Sendable {
+  case hookSounds
   case bluetooth
   case nightShift
   case trueTone
