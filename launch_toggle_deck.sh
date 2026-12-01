@@ -13,21 +13,17 @@ if [ ! -x "$BUNDLED" ]; then
 else
     while IFS= read -r src; do
         if [ "$src" -nt "$BUNDLED" ]; then NEEDS_BUILD=1; break; fi
-    done < <(find "$SCRIPT_DIR/Sources" -name '*.swift'; echo "$SCRIPT_DIR/Package.swift"; echo "$SCRIPT_DIR/AppIcon.png"; echo "$SCRIPT_DIR/AppIcon.icns"; echo "$SCRIPT_DIR/install.sh")
+    done < <(
+        find "$SCRIPT_DIR/Sources" -name '*.swift'
+        printf '%s\n' "$SCRIPT_DIR"/{Package.swift,AppIcon.png,AppIcon.icns,install.sh,install_support.sh}
+    )
 fi
 
 if [ "$NEEDS_BUILD" -eq 1 ]; then
     echo "Sources changed, rebuilding..."
     bash "$SCRIPT_DIR/install.sh" --no-login-item --no-launch
 else
-    pkill -x ToggleDeck 2>/dev/null || true
-    # SIGTERM is asynchronous. Opening the app while the old process is still
-    # exiting makes LaunchServices reactivate the dying instance instead of
-    # starting a new one, which leaves nothing running.
-    for _ in $(seq 1 100); do
-        pgrep -x ToggleDeck >/dev/null 2>&1 || break
-        sleep 0.1
-    done
+    bash "$SCRIPT_DIR/stop_toggle_deck.sh"
 fi
 
 open "$APP"

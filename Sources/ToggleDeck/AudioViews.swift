@@ -63,6 +63,24 @@ struct AudioMenuRow: View {
   }
 }
 
+enum VolumeDrag: Equatable {
+  case idle
+  case dragging(String)
+  case cancelled
+
+  mutating func outputChanged() {
+    if self != .idle { self = .cancelled }
+  }
+
+  func acceptsValue(for uid: String?) -> Bool {
+    switch self {
+    case .idle: return true
+    case .dragging(let target): return uid == target
+    case .cancelled: return false
+    }
+  }
+}
+
 /// Output device and volume. The popover shows them stacked; the settings
 /// pane shows each in its own section.
 @MainActor
@@ -71,8 +89,7 @@ struct AudioControls: View {
   var inPane = false
   var onOpenSettings: (() -> Void)?
   @ViewState<Double> private var draftVolume = 0
-  @ViewState<Bool> private var editingVolume = false
-  @ViewState<String?> private var editingUID = nil
+  @ViewState<VolumeDrag> private var drag = .idle
   @ViewState<Task<Void, Never>?> private var pendingCommit = nil
 
   static let popoverWidth: CGFloat = 300
@@ -93,15 +110,18 @@ struct AudioControls: View {
     }
     .onAppear { draftVolume = audio.volume ?? 0 }
     .onChange(of: audio.volume) { _, value in
-      if !editingVolume { draftVolume = value ?? 0 }
+      if case .dragging = drag { return }
+      draftVolume = value ?? 0
     }
     .onChange(of: audio.snapshot.selectedUID) { _, _ in
       pendingCommit?.cancel()
-      editingVolume = false
-      editingUID = nil
+      drag.outputChanged()
       draftVolume = audio.volume ?? 0
     }
-    .onDisappear { pendingCommit?.cancel() }
+    .onDisappear {
+      pendingCommit?.cancel()
+      drag = .idle
+    }
   }
 
   private var popoverBody: some View {
@@ -241,21 +261,20 @@ struct AudioControls: View {
     Binding(
       get: { draftVolume },
       set: { value in
+        guard drag.acceptsValue(for: audio.snapshot.selectedUID) else { return }
         draftVolume = (value * 100).rounded() / 100
         // Native Slider sends editing boundaries for drags. Debounce keyboard/accessibility changes.
-        if !editingVolume { commitVolume(after: .milliseconds(150)) }
+        if drag == .idle { commitVolume(after: .milliseconds(150)) }
       })
   }
 
   private func volumeEditingChanged(_ editing: Bool) {
     pendingCommit?.cancel()
     if editing {
-      editingUID = audio.snapshot.selectedUID
-      editingVolume = true
+      drag = audio.snapshot.selectedUID.map(VolumeDrag.dragging) ?? .cancelled
     } else {
-      let unchangedOutput = editingUID == audio.snapshot.selectedUID
-      editingVolume = false
-      editingUID = nil
+      let unchangedOutput = drag != .idle && drag.acceptsValue(for: audio.snapshot.selectedUID)
+      drag = .idle
       if unchangedOutput { commitVolume(after: .zero) }
     }
   }
@@ -266,11 +285,11 @@ struct AudioControls: View {
     let uid = audio.snapshot.selectedUID
     pendingCommit = Task { @MainActor in
       if delay != .zero { try? await Task.sleep(for: delay) }
-      guard !Task.isCancelled, !editingVolume, audio.snapshot.selectedUID == uid else { return }
+      guard !Task.isCancelled, drag == .idle, audio.snapshot.selectedUID == uid else { return }
       await audio.setVolume(value)
       // A rejected or snapped-back write leaves audio.volume unchanged, so
       // onChange never fires; resync here unless the user is dragging again.
-      if !editingVolume { draftVolume = audio.volume ?? 0 }
+      if drag == .idle { draftVolume = audio.volume ?? 0 }
     }
   }
 }

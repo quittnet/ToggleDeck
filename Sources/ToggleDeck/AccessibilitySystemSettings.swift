@@ -8,11 +8,42 @@ struct PointerSettings: Equatable, Sendable {
 
   static let standard = PointerSettings(scale: 1, shakeToFind: true)
   static let supportedScale = 1.0...4.0
-  var isValid: Bool { scale.isFinite && Self.supportedScale.contains(scale) }
+  static func isValidScale(_ value: Double) -> Bool {
+    value.isFinite && supportedScale.contains(value)
+  }
+
+  var isValid: Bool { Self.isValidScale(scale) }
   var percentLabel: String { "\(Int((scale * 100).rounded()))%" }
 
   func matches(_ other: PointerSettings) -> Bool {
     abs(scale - other.scale) <= 0.0001 && shakeToFind == other.shakeToFind
+  }
+}
+
+/// An edit carries only the field the user changed.
+enum PointerChange: Sendable {
+  case scale(Double)
+  case shakeToFind(Bool)
+
+  var isValid: Bool {
+    switch self {
+    case .scale(let scale): return PointerSettings.isValidScale(scale)
+    case .shakeToFind: return true
+    }
+  }
+
+  func applying(to settings: PointerSettings) -> PointerSettings {
+    switch self {
+    case .scale(let value): return PointerSettings(scale: value, shakeToFind: settings.shakeToFind)
+    case .shakeToFind(let value): return PointerSettings(scale: settings.scale, shakeToFind: value)
+    }
+  }
+
+  func matches(_ settings: PointerSettings) -> Bool {
+    switch self {
+    case .scale(let value): return abs(settings.scale - value) <= 0.0001
+    case .shakeToFind(let value): return settings.shakeToFind == value
+    }
   }
 }
 
@@ -28,15 +59,6 @@ enum AccessibilitySystemSettings {
   private static let lock = NSRecursiveLock()
   private static let api = API()
   private static var domain: CFString { "com.apple.universalaccess" as CFString }
-  struct PointerChanges: Equatable, Sendable {
-    let scale: Bool
-    let shake: Bool
-
-    init(previous: PointerSettings, requested: PointerSettings) {
-      scale = abs(previous.scale - requested.scale) > 0.0001
-      shake = previous.shakeToFind != requested.shakeToFind
-    }
-  }
 
   // Protected preference writes can first require an asynchronous macOS
   // approval retry. Give that write time to finish before restoring the old
@@ -57,10 +79,15 @@ enum AccessibilitySystemSettings {
   static func write(_ kind: AccessibilitySettingKind, enabled: Bool) -> String? {
     lock.lock()
     defer { lock.unlock() }
+    if kind == .shakePointer { _ = synchronize(kind) }
     guard let api, let setter = api.setter(for: kind),
       let previous = current(kind, using: api)
     else { return "This control is unavailable. Open Accessibility Display settings." }
-    guard previous != enabled else { return nil }
+    if previous == enabled,
+      kind != .shakePointer || savedBooleanMatches(kind, enabled: enabled)
+    {
+      return nil
+    }
     guard canReadSavedPreferences(for: kind) else { return saveError }
     setter(enabled ? 1 : 0)
     guard synchronize(kind) else {
@@ -85,34 +112,29 @@ enum AccessibilitySystemSettings {
     return currentPointer(using: api)
   }
 
-  static func writePointer(_ requested: PointerSettings) -> String? {
-    lock.lock()
-    defer { lock.unlock() }
-    guard requested.isValid else { return "Choose a pointer size between 100% and 400%." }
-    _ = synchronizeScale()
-    guard let api, api.hasPointerControls, let previous = currentPointer(using: api) else {
-      return
-        "Pointer controls are unavailable. Open Pointer Settings to change the size or shake option."
-    }
-    guard !previous.matches(requested) else { return nil }
-    let changes = PointerChanges(previous: previous, requested: requested)
-    guard canReadSavedPreferences(for: changes) else { return saveError }
-    apply(requested, previous: previous, using: api)
-    guard synchronize(changes) else {
-      return failure(saveError, restored: restore(previous, requested: requested, using: api))
-    }
-    for attempt in 0..<verificationAttempts {
-      if attempt > 0 { _ = synchronize(changes) }
-      if let actual = currentPointer(using: api), actual.matches(requested),
-        savedPointerMatches(requested, changes: changes)
-      {
-        return nil
+  static func writePointer(_ change: PointerChange) -> String? {
+    switch change {
+    case .shakeToFind(let enabled):
+      return write(.shakePointer, enabled: enabled)
+    case .scale(let scale):
+      guard change.isValid else { return "Choose a pointer size between 100% and 400%." }
+      lock.lock()
+      defer { lock.unlock() }
+      _ = synchronizeScale()
+      guard let api, let setter = api.setScale, let previous = currentScale(using: api) else {
+        return "Pointer size is unavailable. Open Pointer Settings to change it."
       }
-      if attempt + 1 < verificationAttempts { usleep(50_000) }
+      // A rejected preference write can leave WindowServer at the chosen size.
+      // A retry is complete only when that value is also saved on disk.
+      if abs(previous - scale) <= 0.0001, savedScaleMatches(scale) { return nil }
+      guard (try? PersistedAccessibilityPreferences.load(domain: .universalAccess)) != nil else {
+        return saveError
+      }
+      guard saveScale(scale, setter: setter, using: api) else {
+        return failure(saveError, restored: saveScale(previous, setter: setter, using: api))
+      }
+      return nil
     }
-    let message =
-      "macOS did not save and apply the pointer settings. Check Full Disk Access for ToggleDeck, then quit and reopen it. You can also use Pointer Settings."
-    return failure(message, restored: restore(previous, requested: requested, using: api))
   }
 
   private static func current(_ kind: AccessibilitySettingKind, using api: API) -> Bool? {
@@ -126,14 +148,17 @@ enum AccessibilitySystemSettings {
   }
 
   private static func currentPointer(using api: API) -> PointerSettings? {
+    guard let scale = currentScale(using: api), let getShake = api.getShake else { return nil }
+    return PointerSettings(scale: scale, shakeToFind: getShake() != 0)
+  }
+
+  private static func currentScale(using api: API) -> Double? {
     let connection = api.connection()
-    guard connection != 0, let getter = api.getLiveScale, let getShake = api.getShake else {
-      return nil
-    }
+    guard connection != 0, let getter = api.getLiveScale else { return nil }
     var scale: Float = 0
-    guard getter(connection, &scale) == 0 else { return nil }
-    let result = PointerSettings(scale: Double(scale), shakeToFind: getShake() != 0)
-    return result.isValid ? result : nil
+    guard getter(connection, &scale) == 0, PointerSettings.isValidScale(Double(scale))
+    else { return nil }
+    return Double(scale)
   }
 
   // CFPreferences can retain an optimistic in-process value after macOS rejects
@@ -176,12 +201,6 @@ enum AccessibilitySystemSettings {
     return (try? PersistedAccessibilityPreferences.load(domain: domain)) != nil
   }
 
-  private static func canReadSavedPreferences(for changes: PointerChanges) -> Bool {
-    (!changes.scale
-      || (try? PersistedAccessibilityPreferences.load(domain: .universalAccess)) != nil)
-      && (!changes.shake || (try? PersistedAccessibilityPreferences.load(domain: .global)) != nil)
-  }
-
   private static func synchronize(_ kind: AccessibilitySettingKind) -> Bool {
     switch kind {
     case .reduceMotion, .reduceTransparency: return CFPreferencesAppSynchronize(domain)
@@ -193,20 +212,6 @@ enum AccessibilitySystemSettings {
 
   private static func synchronizeScale() -> Bool {
     CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
-  }
-
-  private static func synchronize(_ changes: PointerChanges) -> Bool {
-    var saved = true
-    if changes.scale { saved = synchronizeScale() && saved }
-    if changes.shake { saved = synchronize(.shakePointer) && saved }
-    return saved
-  }
-
-  private static func savedPointerMatches(
-    _ requested: PointerSettings, changes: PointerChanges
-  ) -> Bool {
-    (!changes.scale || savedScaleMatches(requested.scale))
-      && (!changes.shake || savedBooleanMatches(.shakePointer, enabled: requested.shakeToFind))
   }
 
   private static func failure(_ message: String, restored: Bool) -> String {
@@ -233,35 +238,16 @@ enum AccessibilitySystemSettings {
     return false
   }
 
-  private static func apply(
-    _ requested: PointerSettings, previous: PointerSettings, using api: API
-  ) {
-    // UACursorSetScale updates WindowServer before persisting its preference.
-    // Confirm both so a protected preference write cannot look successful.
-    if abs(previous.scale - requested.scale) > 0.0001 {
-      api.setScale?(requested.scale)
-      // UA can skip saving when its preference cache already contains the
-      // requested value, including a previous write macOS rejected. Always save
-      // the exact native scope, then confirm it independently on disk.
-      CFPreferencesSetValue(
-        "mouseDriverCursorSize" as CFString, NSNumber(value: requested.scale), domain,
-        kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
-    }
-    if previous.shakeToFind != requested.shakeToFind {
-      api.setShake?(requested.shakeToFind ? 1 : 0)
-    }
-  }
-
-  private static func restore(
-    _ previous: PointerSettings, requested: PointerSettings, using api: API
-  ) -> Bool {
-    let changes = PointerChanges(previous: requested, requested: previous)
-    apply(previous, previous: requested, using: api)
-    var saved = synchronize(changes)
+  private static func saveScale(_ scale: Double, setter: API.SetScale, using api: API) -> Bool {
+    setter(scale)
+    // UACursorSetScale updates WindowServer but can skip saving when its cache
+    // already contains the requested size. Confirm the native and on-disk values.
+    CFPreferencesSetValue(
+      "mouseDriverCursorSize" as CFString, NSNumber(value: scale), domain,
+      kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
     for attempt in 0..<verificationAttempts {
-      if attempt > 0 { saved = synchronize(changes) }
-      if saved, let actual = currentPointer(using: api), actual.matches(previous),
-        savedPointerMatches(previous, changes: changes)
+      if synchronizeScale(), let actual = currentScale(using: api),
+        abs(actual - scale) <= 0.0001, savedScaleMatches(scale)
       {
         return true
       }

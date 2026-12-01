@@ -16,6 +16,7 @@ enum CLI {
   /// accepted and rejected shape can be tested without starting anything.
   enum Invocation: Equatable {
     case menuBarApp
+    case bluetoothHelper(Bridges.BluetoothCommand)
     case help
     case version
     case get(String)
@@ -39,32 +40,35 @@ enum CLI {
     guard let command = arguments.first else { return .menuBarApp }
     let rest = Array(arguments.dropFirst())
 
+    func flagLike(_ token: String) -> Bool { token.hasPrefix("--") || token == "-h" }
+
     func exactly(_ count: Int, _ need: String, _ make: () -> Invocation) -> Invocation {
-      if rest.count < count { return .invalid("\(command) needs \(need).") }
+      if rest.count < count || rest.contains("") { return .invalid("\(command) needs \(need).") }
       if rest.count > count {
         return .invalid("unrecognised arguments: \(rest.dropFirst(count).joined(separator: " "))")
       }
+      if let flag = rest.first(where: flagLike) { return .invalid("unexpected flag: \(flag)") }
       return make()
     }
-    /// Ids and filters never start with `--`; a token that does is a mistyped flag.
-    func flagLike(_ token: String) -> Bool { token.hasPrefix("--") }
 
     switch command {
+    case "--bt-get": return exactly(0, "no arguments") { .bluetoothHelper(.get) }
+    case "--bt-set":
+      return exactly(1, "0 or 1") {
+        switch rest[0] {
+        case "0": return .bluetoothHelper(.set(false))
+        case "1": return .bluetoothHelper(.set(true))
+        default: return .invalid("--bt-set needs 0 or 1.")
+        }
+      }
     case "--help", "-h": return exactly(0, "no arguments") { .help }
     case "--version": return exactly(0, "no arguments") { .version }
-    case "--get":
-      return exactly(1, "a setting id") {
-        flagLike(rest[0]) ? .invalid("--get needs a setting id.") : .get(rest[0])
-      }
+    case "--get": return exactly(1, "a setting id") { .get(rest[0]) }
     case "--set":
       return exactly(2, "a setting id and a value") {
-        flagLike(rest[0])
-          ? .invalid("--set needs a setting id and a value.") : .set(rest[0], rest[1])
+        .set(rest[0], rest[1])
       }
-    case "--toggle":
-      return exactly(1, "a setting id") {
-        flagLike(rest[0]) ? .invalid("--toggle needs a setting id.") : .toggle(rest[0])
-      }
+    case "--toggle": return exactly(1, "a setting id") { .toggle(rest[0]) }
     case "--list":
       if rest.count > 1 { return .invalid("--list accepts at most one filter.") }
       if let filter = rest.first, flagLike(filter) {
@@ -77,6 +81,7 @@ enum CLI {
       return .invalid("--status accepts only --json.")
     case "--cursor-colors":
       if rest.count > 1 { return .invalid("--cursor-colors accepts at most one value.") }
+      if let value = rest.first, flagLike(value) { return .invalid("unexpected flag: \(value)") }
       return .cursorColors(rest.first)
     case "--selftest":
       var verbose = false
@@ -87,7 +92,7 @@ enum CLI {
         case "--verbose" where !verbose:
           verbose = true
         case "--out" where out == nil:
-          guard i + 1 < rest.count, !flagLike(rest[i + 1]) else {
+          guard i + 1 < rest.count, !rest[i + 1].isEmpty, !flagLike(rest[i + 1]) else {
             return .invalid("--out needs a file path.")
           }
           out = rest[i + 1]
@@ -266,12 +271,16 @@ enum CLI {
     return 0
   }
 
-  /// Every catalog entry in order, each read once. Keep Awake lives in the
-  /// running app's memory, so another process reports it as unavailable.
+  /// A separate CLI process cannot see the running menu bar app's Keep Awake assertion.
+  static func reportedState(_ spec: ToggleSpec, read: (ToggleSpec) -> ToggleState) -> ToggleState {
+    guard spec.id != "keepAwake" else { return ToggleState(supported: false, stale: false) }
+    return read(spec)
+  }
+
+  /// Every catalog entry in order, each observable entry read once.
   static func status(json: Bool, env: Environment = .live) -> Int32 {
     let rows: [(spec: ToggleSpec, on: Bool?)] = Catalog.all.map { spec in
-      guard spec.id != "keepAwake" else { return (spec, nil) }
-      let st = env.read(spec)
+      let st = reportedState(spec, read: env.read)
       return (spec, st.supported ? st.isOn : nil)
     }
     if json {

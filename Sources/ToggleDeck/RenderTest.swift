@@ -1,13 +1,48 @@
 import AppKit
 import SwiftUI
 
+enum PNGExport {
+  enum Failure: LocalizedError {
+    case capture(String)
+    case write(String, Error)
+
+    var errorDescription: String? {
+      switch self {
+      case .capture(let path): return "Could not render \(path)."
+      case .write(let path, let cause): return "Could not write \(path): \(cause.localizedDescription)"
+      }
+    }
+  }
+
+  static func write(_ image: NSBitmapImageRep, to path: String) throws {
+    guard let png = image.representation(using: .png, properties: [:]) else {
+      throw Failure.capture(path)
+    }
+    do {
+      try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+    } catch {
+      throw Failure.write(path, error)
+    }
+  }
+
+  static func exitStatus(_ render: () throws -> Void) -> Int32 {
+    do {
+      try render()
+      return 0
+    } catch {
+      FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+      return 1
+    }
+  }
+}
+
 /// Renders the dropdown and the settings window into PNGs without needing a
 /// click, a menu bar, or Screen Recording permission. Used to check layout
 /// after a UI change: `ToggleDeck --render /tmp/deck`.
 @MainActor
 enum RenderTest {
 
-  static func run(prefix: String) {
+  static func run(prefix: String) throws {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.appearance = NSAppearance(named: .aqua)
@@ -108,7 +143,7 @@ enum RenderTest {
     settle(seconds: 3)
 
     let all = dropdowns + fixed
-    for (name, window) in all { capture(window, to: "\(prefix)-\(name).png") }
+    for (name, window) in all { try capture(window, to: "\(prefix)-\(name).png") }
     print("wrote \(all.count) PNGs under \(prefix)-")
   }
 
@@ -155,15 +190,16 @@ enum RenderTest {
   /// row placement, which is what the wide render is for. `dataWithPDF` was
   /// tried as an alternative and is worse: it loses everything but the search
   /// placeholder. Windows up to the settings panes' size capture in full.
-  private static func capture(_ window: NSWindow, to path: String) {
-    guard let content = window.contentView else { return }
+  private static func capture(_ window: NSWindow, to path: String) throws {
+    guard let content = window.contentView else { throw PNGExport.Failure.capture(path) }
     content.layoutSubtreeIfNeeded()
     // display(), not displayIfNeeded(): a resize drops the backing store,
     // and a conditional redraw then captures empty text layers.
     content.display()
-    guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
+    guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+      throw PNGExport.Failure.capture(path)
+    }
     content.cacheDisplay(in: content.bounds, to: rep)
-    guard let png = rep.representation(using: .png, properties: [:]) else { return }
-    try? png.write(to: URL(fileURLWithPath: path))
+    try PNGExport.write(rep, to: path)
   }
 }

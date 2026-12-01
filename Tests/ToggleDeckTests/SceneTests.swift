@@ -44,6 +44,23 @@ struct SceneTests {
   }
 
   @Test
+  func testMalformedAndDuplicateRecordsLeaveOtherSavedScenesUsable() throws {
+    let first = DeckScene.presenting
+    let second = DeckScene(name: "Quiet", targets: [SceneTarget(id: "muteOutput", on: true)])
+    let records = try JSONEncoder().encode([first, first, second])
+    var array = try #require(JSONSerialization.jsonObject(with: records) as? [[String: Any]])
+    array.insert(["id": "invalid-uuid", "name": "Damaged", "targets": []], at: 1)
+    let damaged = try JSONSerialization.data(withJSONObject: array)
+    withStore { store in
+      store.set(damaged, forKey: SceneStore.storageKey)
+      let scenes = SceneStore(store: store)
+      #expect(scenes.scenes == [first, second])
+      scenes.remove(first.id)
+      #expect(SceneStore(store: store).scenes == [second])
+    }
+  }
+
+  @Test
   func testNewScenesGetUniqueNames() {
     let scenes = SceneStore.preview()
     scenes.add()
@@ -92,6 +109,175 @@ struct SceneTests {
   }
 
   @Test
+  func testSceneCannotConfirmAnOptimisticPositionAndRetryClearsItsWarning() async {
+    let backend = SceneBackend()
+    let engine = backend.makeEngine()
+    await engine.refresh("wifi")
+    let on = DeckScene(name: "Online", targets: [SceneTarget(id: "wifi", on: true)])
+    let off = DeckScene(name: "Offline", targets: [SceneTarget(id: "wifi", on: false)])
+    let scenes = SceneStore.preview([on, off])
+
+    await backend.holdNextWiFiRead(verifying: true)
+    let write = Task { await engine.set("wifi", on: true) }
+    await backend.waitUntilHeld()
+    #expect(engine.state("wifi").isOn && engine.state("wifi").busy)
+    #expect(!SceneStore.isActive(on, engine: engine))
+    #expect(SceneStore.pendingChanges(off, engine: engine).isEmpty)
+    await scenes.capture(off.id, engine: engine)
+    #expect(scenes.scenes[1].targets == off.targets)
+
+    await scenes.apply(on, engine: engine)
+    let wiFi = Catalog.byID["wifi"]!.title
+    #expect(engine.banner == "Online: 1 of 1 switch not confirmed (\(wiFi)).")
+    #expect(scenes.applying == nil)
+    await backend.release()
+    await write.value
+    #expect(SceneStore.isActive(on, engine: engine))
+    #expect(engine.banner != nil)
+
+    await scenes.apply(on, engine: engine)
+    #expect(engine.banner == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func testSceneReadsTheActualPositionAfterAFailedWrite(verificationFails: Bool) async {
+    let backend = SceneBackend()
+    let engine = backend.makeEngine()
+    await engine.refresh("wifi")
+    let on = DeckScene(name: "Online", targets: [SceneTarget(id: "wifi", on: true)])
+    let off = DeckScene(name: "Offline", targets: [SceneTarget(id: "wifi", on: false)])
+    let scenes = SceneStore.preview([on, off])
+
+    if verificationFails {
+      await backend.setWiFiVerificationReadable(false)
+    } else {
+      await backend.setWriteFailure("wifi", true)
+    }
+    await engine.set("wifi", on: true)
+    let fallback = engine.state("wifi")
+    #expect(!fallback.isOn && fallback.supported && !fallback.stale && !fallback.busy)
+    #expect(fallback.error != nil)
+    #expect(!SceneStore.isActive(off, engine: engine))
+    await scenes.capture(on.id, engine: engine)
+    // The ordinary read sees the real switch even when write verification failed.
+    #expect(scenes.scenes[0].targets[0].on == verificationFails)
+
+    // The failed write can leave the real position different from the cache.
+    await backend.setWriteFailure("wifi", false)
+    await backend.setWiFiVerificationReadable(true)
+    await scenes.apply(off, engine: engine)
+    #expect(SceneStore.isActive(off, engine: engine))
+    let attemptedWrites = await backend.wifiWrites
+    #expect(attemptedWrites == (verificationFails ? 2 : 1))
+  }
+
+  @Test(arguments: [false, true])
+  func testSceneResultPreservesAnUnrelatedNewerWarning(partial: Bool) async {
+    let backend = SceneBackend()
+    let engine = backend.makeEngine()
+    await engine.refresh("wifi")
+    await engine.refresh("bluetooth")
+    var scene = DeckScene(name: "Online", targets: [SceneTarget(id: "wifi", on: true)])
+    if partial { scene.targets.append(SceneTarget(id: "retiredSwitch", on: true)) }
+    let scenes = SceneStore.preview([scene])
+
+    await backend.setWriteFailure("wifi", true)
+    await scenes.apply(scene, engine: engine)
+    #expect(engine.banner?.hasPrefix("Online:") == true)
+
+    await backend.setWriteFailure("wifi", false)
+    await backend.holdNextWiFiRead(verifying: true)
+    let retry = Task { [scene] in await scenes.apply(scene, engine: engine) }
+    await backend.waitUntilHeld()
+    await backend.setWriteFailure("bluetooth", true)
+    await engine.set("bluetooth", on: true)
+    let controlWarning = engine.banner
+    #expect(controlWarning?.hasPrefix("Bluetooth:") == true)
+
+    await backend.release()
+    await retry.value
+    #expect(engine.banner == controlWarning)
+    #expect(SceneStore.isActive(scene, engine: engine) == !partial)
+  }
+
+  @Test
+  func testOnlyExplicitRefreshClearsSceneWarning() async {
+    let backend = SceneBackend()
+    let engine = backend.makeEngine()
+    await engine.refresh("wifi")
+    await backend.setWriteFailure("wifi", true)
+    let scene = DeckScene(name: "Online", targets: [SceneTarget(id: "wifi", on: true)])
+    await SceneStore.preview([scene]).apply(scene, engine: engine)
+    let warning = engine.banner
+    #expect(warning?.hasPrefix("Online:") == true)
+
+    await engine.refreshAll()
+    #expect(engine.banner == warning)
+    await engine.refreshAll(clearError: true)
+    #expect(engine.banner == nil)
+  }
+
+  @Test
+  func testApplyRepairsExternalChangesAndRecoversAnUnavailableSwitch() async {
+    let backend = SceneBackend()
+    let engine = backend.makeEngine()
+    let scene = DeckScene(name: "Online", targets: [SceneTarget(id: "wifi", on: true)])
+    let store = SceneStore.preview([scene])
+    await backend.changeWiFiExternally(to: true)
+    await engine.refresh("wifi")
+    await backend.changeWiFiExternally(to: false)
+
+    await store.apply(scene, engine: engine)
+    #expect(await backend.wifiWrites == 1)
+    #expect(SceneStore.isActive(scene, engine: engine))
+
+    await backend.setWiFiAvailable(false)
+    await engine.refresh("wifi")
+    #expect(!engine.state("wifi").supported)
+    await backend.changeWiFiExternally(to: false)
+    await backend.setWiFiAvailable(true)
+    await store.apply(scene, engine: engine)
+    #expect(await backend.wifiWrites == 2)
+    #expect(SceneStore.isActive(scene, engine: engine))
+    #expect(engine.banner == nil)
+  }
+
+  @Test
+  func testCaptureReadsExternalChangesAndKeepsUnreadPositions() async {
+    let backend = SceneBackend()
+    let engine = backend.makeEngine()
+    let scene = DeckScene(name: "Online", targets: [SceneTarget(id: "wifi", on: false)])
+    let store = SceneStore.preview([scene])
+    await engine.refresh("wifi")
+    await backend.changeWiFiExternally(to: true)
+    await store.capture(scene.id, engine: engine)
+    #expect(store.scenes[0].targets[0].on)
+
+    await backend.setWiFiAvailable(false)
+    await store.capture(scene.id, engine: engine)
+    #expect(store.scenes[0].targets[0].on)
+    #expect(engine.banner?.contains("Could not read Wi-Fi") == true)
+    #expect(await backend.wifiWrites == 0)
+  }
+
+  @Test
+  func testApplyRetriesAReadSupersededByAnAutomaticRefresh() async {
+    let backend = SceneBackend()
+    let engine = backend.makeEngine()
+    let scene = DeckScene(name: "Online", targets: [SceneTarget(id: "wifi", on: true)])
+    let store = SceneStore.preview([scene])
+    await backend.holdNextWiFiRead(verifying: false)
+    let applying = Task { await store.apply(scene, engine: engine) }
+    await backend.waitUntilHeld()
+    await engine.refresh("wifi", clearError: false)
+    await backend.release()
+    await applying.value
+    #expect(await backend.wifiWrites == 1)
+    #expect(SceneStore.isActive(scene, engine: engine))
+    #expect(engine.banner == nil)
+  }
+
+  @Test
   func testUnchangedMessageShortensLongLists() {
     let ids = ["darkMode", "nightShift", "trueTone", "dockAutohide"]
     let scene = DeckScene(name: "Big", targets: ids.map { SceneTarget(id: $0, on: true) })
@@ -117,7 +303,7 @@ struct SceneTests {
   }
 
   @Test
-  func testAddedSwitchFlipsAndCaptureCopiesCurrentPositions() {
+  func testAddedSwitchFlipsAndCaptureCopiesCurrentPositions() async {
     let engine = ToggleEngine.preview(states: [
       "darkMode": ToggleState(isOn: true, stale: false),
       "dockAutohide": ToggleState(isOn: false, stale: false),
@@ -133,12 +319,73 @@ struct SceneTests {
         SceneTarget(id: "darkMode", on: false), SceneTarget(id: "dockAutohide", on: true),
       ])
 
-    scenes.capture(id, engine: engine)
+    await scenes.capture(id, engine: engine)
     #expect(
       scenes.scenes[0].targets == [
         SceneTarget(id: "darkMode", on: true), SceneTarget(id: "dockAutohide", on: false),
       ])
     scenes.removeTarget("darkMode", from: id)
     #expect(scenes.scenes[0].targets.map(\.id) == ["dockAutohide"])
+  }
+}
+
+private actor SceneBackend {
+  private var values: [String: Bool] = [:]
+  private var failing: Set<String> = []
+  private var wiFiVerificationReadable = true
+  private var wiFiAvailable = true
+  private var holdWiFiRead: Bool?
+  private var held: CheckedContinuation<Void, Never>?
+  private var waiter: CheckedContinuation<Void, Never>?
+  private(set) var wifiWrites = 0
+
+  @MainActor
+  func makeEngine() -> ToggleEngine {
+    ToggleEngine(
+      reader: { spec, verifying in await self.read(spec.id, verifying: verifying) },
+      writer: { spec, on in await self.write(spec.id, on: on) }, verificationDelay: 0)
+  }
+
+  func setWriteFailure(_ id: String, _ fail: Bool) {
+    if fail { failing.insert(id) } else { failing.remove(id) }
+  }
+
+  func setWiFiVerificationReadable(_ readable: Bool) { wiFiVerificationReadable = readable }
+  func setWiFiAvailable(_ available: Bool) { wiFiAvailable = available }
+  func changeWiFiExternally(to on: Bool) { values["wifi"] = on }
+
+  func holdNextWiFiRead(verifying: Bool) { holdWiFiRead = verifying }
+
+  func waitUntilHeld() async {
+    if held != nil { return }
+    await withCheckedContinuation { waiter = $0 }
+  }
+
+  func release() {
+    held?.resume()
+    held = nil
+  }
+
+  private func read(_ id: String, verifying: Bool) async -> ToggleState {
+    let on = values[id, default: false]
+    if id == "wifi", !wiFiAvailable || (verifying && !wiFiVerificationReadable) {
+      return ToggleState(supported: false, stale: false)
+    }
+    if id == "wifi", holdWiFiRead == verifying {
+      holdWiFiRead = nil
+      await withCheckedContinuation {
+        held = $0
+        waiter?.resume()
+        waiter = nil
+      }
+    }
+    return ToggleState(isOn: on, stale: false)
+  }
+
+  private func write(_ id: String, on: Bool) -> String? {
+    if id == "wifi" { wifiWrites += 1 }
+    if failing.contains(id) { return "macOS blocked the change." }
+    values[id] = on
+    return nil
   }
 }

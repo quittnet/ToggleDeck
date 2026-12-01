@@ -13,7 +13,7 @@ enum DropdownPreview {
     withExtendedLifetime(delegate) { app.run() }
   }
 
-  static func render(prefix: String) {
+  static func render(prefix: String) throws {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     if let appURL = NSWorkspace.shared.urlForApplication(
@@ -25,6 +25,7 @@ enum DropdownPreview {
     let cursor = CursorColorController.preview()
     let pointer = PointerController.preview()
     let audio = AudioController.preview()
+    let scenes = SceneStore.preview()
     settings.pinned = Catalog.defaultPinned
     settings.groupDropdown = true
     for (name, scheme, search, descriptions) in [
@@ -65,25 +66,21 @@ enum DropdownPreview {
       }
       app.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
       settings.showDescriptions = descriptions
+      var image: CGImage?
       app.appearance?.performAsCurrentDrawingAppearance {
         let content = DropdownView(
           engine: engine, settings: settings, cursor: cursor, pointer: pointer, audio: audio,
-          onOpenSettings: {}, onQuit: {}, snapshotSearch: search
+          scenes: scenes, onOpenSettings: {}, onQuit: {}, snapshotSearch: search
         )
         .environment(\.colorScheme, scheme).fixedSize()
         let renderer = ImageRenderer(content: content)
         renderer.scale = 2
-        guard let cgImage = renderer.cgImage,
-          let data = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
-        else {
-          fatalError("Could not render \(name)")
-        }
-        let path = "\(prefix)-\(name).png"
-        do { try data.write(to: URL(fileURLWithPath: path)) } catch {
-          fatalError("Could not save \(path): \(error)")
-        }
-        print("\(name): \(cgImage.width / 2) × \(cgImage.height / 2) pt → \(path)")
+        image = renderer.cgImage
       }
+      let path = "\(prefix)-\(name).png"
+      guard let image else { throw PNGExport.Failure.capture(path) }
+      try PNGExport.write(NSBitmapImageRep(cgImage: image), to: path)
+      print("\(name): \(image.width / 2) × \(image.height / 2) pt → \(path)")
     }
   }
 
@@ -94,6 +91,8 @@ enum DropdownPreview {
     private let pointer = PointerController.preview()
     private let audio = AudioController.preview()
     private let shortcut = GlobalShortcutController.preview()
+    private let scenes = SceneStore.preview()
+    private let settingsRouter = SettingsRouter()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
       let settings = AppSettings.preview()
@@ -112,6 +111,7 @@ enum DropdownPreview {
       let view = NSHostingView(
         rootView: DropdownView(
           engine: engine, settings: settings, cursor: cursor, pointer: pointer, audio: audio,
+          scenes: scenes,
           onOpenSettings: { [weak self] in
             self?.showSettings(engine: engine, settings: settings, cursor: cursor)
           },
@@ -121,6 +121,9 @@ enum DropdownPreview {
           },
           onOpenSoundSettings: { [weak self] in
             self?.showSettings(engine: engine, settings: settings, cursor: cursor, section: .sound)
+          },
+          onOpenSceneSettings: { [weak self] in
+            self?.showSettings(engine: engine, settings: settings, cursor: cursor, section: .scenes)
           },
           onClose: { NSApp.terminate(nil) },
           onSizeChange: { [weak window] size in
@@ -150,24 +153,18 @@ enum DropdownPreview {
       engine: ToggleEngine, settings: AppSettings, cursor: CursorColorController,
       section: SettingsSection = .dropdown
     ) {
-      if let settingsWindow {
-        settingsWindow.contentView = NSHostingView(
+      settingsRouter.request(section)
+      if settingsWindow == nil {
+        let window = SettingsWindow.make(title: "ToggleDeck Customize Preview")
+        window.contentViewController = NSHostingController(
           rootView: SettingsView(
-            initialSection: section, engine: engine, settings: settings, cursor: cursor,
-            pointer: pointer, audio: audio, shortcut: shortcut))
-        NSApp.activate(ignoringOtherApps: true)
-        settingsWindow.makeKeyAndOrderFront(nil)
-        return
+            router: settingsRouter, engine: engine, settings: settings, cursor: cursor,
+            pointer: pointer, audio: audio, shortcut: shortcut, scenes: scenes))
+        window.center()
+        settingsWindow = window
       }
-      let settingsWindow = SettingsWindow.make(title: "ToggleDeck Customize Preview")
-      settingsWindow.contentView = NSHostingView(
-        rootView: SettingsView(
-          initialSection: section, engine: engine, settings: settings, cursor: cursor,
-          pointer: pointer, audio: audio, shortcut: shortcut))
-      settingsWindow.center()
       NSApp.activate(ignoringOtherApps: true)
-      settingsWindow.makeKeyAndOrderFront(nil)
-      self.settingsWindow = settingsWindow
+      settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }

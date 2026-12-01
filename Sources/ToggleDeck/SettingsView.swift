@@ -423,7 +423,8 @@ private struct GeneralPane: View {
       PaneHeader(title: "General", subtitle: "Startup, the menu, and how changes are applied.")
 
       PaneSection(title: "Menu & Startup") {
-        toggleRow("Launch at login", isOn: $settings.launchAtLogin)
+        toggleRow(
+          "Launch at login", isOn: $settings.launchAtLogin, caption: settings.loginItemError)
         SettingsSeparator()
         toggleRow("Group by category", isOn: $settings.groupDropdown)
         SettingsSeparator()

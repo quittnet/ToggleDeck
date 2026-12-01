@@ -3,7 +3,8 @@ import Foundation
 
 @MainActor
 final class AudioController: ObservableObject {
-  static let shared = AudioController()
+  static let shared = AudioController(
+    muteChanged: { await ToggleEngine.shared.refreshMuteOutput() })
 
   @Published private(set) var snapshot = AudioSnapshot.empty
   @Published private(set) var isLoading = true
@@ -18,6 +19,8 @@ final class AudioController: ObservableObject {
   private let reader: Reader
   private let outputWriter: OutputWriter
   private let volumeWriter: VolumeWriter
+  private let verificationInterval: Duration
+  private let muteChanged: @MainActor () async -> Void
   private let isPreview: Bool
   private var revision: UInt64 = 0
   private var observation: AudioSystemObservation?
@@ -26,9 +29,12 @@ final class AudioController: ObservableObject {
 
   init(
     preview: Bool = false, reader: Reader? = nil, outputWriter: OutputWriter? = nil,
-    volumeWriter: VolumeWriter? = nil
+    volumeWriter: VolumeWriter? = nil, verificationInterval: Duration = .milliseconds(100),
+    muteChanged: @escaping @MainActor () async -> Void = {}
   ) {
     isPreview = preview
+    self.verificationInterval = verificationInterval
+    self.muteChanged = muteChanged
     self.reader = reader ?? { await Task.detached { AudioSystem.read() }.value }
     self.outputWriter =
       outputWriter ?? { uid in
@@ -87,17 +93,20 @@ final class AudioController: ObservableObject {
     guard started == revision, !isApplying else { return }
     isLoading = false
     guard let value, value.isValid else {
+      let wasAvailable = available
       available = false
       error = "Sound settings could not be read. Refresh or open Sound Settings."
+      if wasAvailable { await muteChanged() }
       return
     }
-    let changed = snapshot != value
-    accept(value)
+    let changed = !available || snapshot != value
+    let refreshMute = accept(value)
     if value.outputs.isEmpty {
       error = "No audio output is connected. Connect a device, then refresh."
     } else if clearError || changed {
       error = nil
     }
+    if refreshMute { await muteChanged() }
   }
 
   func selectOutput(_ uid: String) async {
@@ -124,7 +133,13 @@ final class AudioController: ObservableObject {
     error = nil
     defer { finishApply() }
     let failure = await outputWriter(uid)
-    guard let actual = await readBack(failure: failure) else { return }
+    guard
+      let actual = await readBack(
+        failure: failure,
+        pending: { snapshot in
+          snapshot.selectedUID != uid && snapshot.outputs.contains { $0.uid == uid }
+        })
+    else { return }
     if let failure {
       error = failure
       return
@@ -160,7 +175,15 @@ final class AudioController: ObservableObject {
     error = nil
     defer { finishApply() }
     let failure = await volumeWriter(uid, value)
-    guard let actual = await readBack(failure: failure) else { return }
+    guard
+      let actual = await readBack(
+        failure: failure,
+        pending: { snapshot in
+          guard snapshot.selectedUID == uid else { return false }
+          guard let volume = snapshot.volume else { return true }
+          return volume == current || abs(volume - value) > 0.04
+        })
+    else { return }
     if let failure {
       error = failure
       return
@@ -177,20 +200,38 @@ final class AudioController: ObservableObject {
     error = nil
   }
 
-  private func readBack(failure: String?) async -> AudioSnapshot? {
-    guard let actual = await reader(), actual.isValid else {
+  private func readBack(failure: String?, pending: (AudioSnapshot) -> Bool) async -> AudioSnapshot?
+  {
+    // A successful HAL write starts a change. The old value can still be visible until
+    // the device notification arrives. Retry reads only, never the write.
+    var latest = await reader()
+    if failure == nil {
+      for _ in 0..<30 {
+        if let latest, latest.isValid, !pending(latest) { break }
+        do { try await Task.sleep(for: verificationInterval) } catch { break }
+        latest = await reader()
+      }
+    }
+    guard let actual = latest, actual.isValid else {
+      let wasAvailable = available
       available = false
       error = failure ?? "Could not confirm the sound change. Refresh or open Sound Settings."
+      if wasAvailable { await muteChanged() }
       return nil
     }
-    accept(actual)
+    if accept(actual) { await muteChanged() }
     return actual
   }
 
-  private func accept(_ value: AudioSnapshot) {
+  private func accept(_ value: AudioSnapshot) -> Bool {
+    let hasOutputs = !value.outputs.isEmpty
+    let refreshMute =
+      available != hasOutputs || snapshot.selectedUID != value.selectedUID
+      || snapshot.isMuted != value.isMuted
     snapshot = value
-    available = !value.outputs.isEmpty
+    available = hasOutputs
     observation?.observeDevice(value.selected?.deviceID)
+    return refreshMute
   }
 
   private func finishApply() {

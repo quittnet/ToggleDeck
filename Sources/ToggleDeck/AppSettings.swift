@@ -7,7 +7,7 @@ final class AppSettings: ObservableObject {
   static let shared = AppSettings()
 
   private let store: UserDefaults?
-  private let managesLoginItem: Bool
+  private let loginItemLocation: LoginItem.Location?
   /// Set while the observer is writing a read-back correction, so that write
   /// does not re-enter the observer and rewrite the LaunchAgent a second time.
   private var applyingLoginItem = false
@@ -29,27 +29,36 @@ final class AppSettings: ObservableObject {
   /// Re-read every setting on a timer while a window is open.
   @Published var autoRefresh: Bool { didSet { store?.set(autoRefresh, forKey: "autoRefresh") } }
 
+  @Published private(set) var loginItemError: String?
   @Published var launchAtLogin: Bool {
     didSet {
-      guard managesLoginItem, !applyingLoginItem else { return }
-      // No early-out on `launchAtLogin != LoginItem.isEnabled`. That test
-      // only asks whether the plist file exists, so an agent left pointing
-      // at a stale binary path could never be rewritten — login would keep
-      // starting an old build while the switch read ON. Enabling always
-      // rewrites, and the result is read back so the UI cannot claim a
-      // write that silently failed.
-      LoginItem.set(launchAtLogin)
-      let actual = LoginItem.isEnabled
+      guard let loginItemLocation, !applyingLoginItem else { return }
+      let action = launchAtLogin ? "enable" : "disable"
+      let recovery = "Check write access to ~/Library/LaunchAgents and try again."
+      do {
+        try LoginItem.set(launchAtLogin, at: loginItemLocation)
+        loginItemError = nil
+      } catch {
+        loginItemError =
+          "Couldn’t \(action) launch at login. \(error.localizedDescription) \(recovery)"
+      }
+      let actual = LoginItem.isEnabled(at: loginItemLocation)
       guard actual != launchAtLogin else { return }
+      if loginItemError == nil {
+        loginItemError = "Couldn’t verify the launch-at-login change. \(recovery)"
+      }
       applyingLoginItem = true
       launchAtLogin = actual
       applyingLoginItem = false
     }
   }
 
-  init(store: UserDefaults? = UserDefaults.standard, manageLoginItem: Bool = true) {
+  init(
+    store: UserDefaults? = UserDefaults.standard, manageLoginItem: Bool = true,
+    loginItemLocation: LoginItem.Location = .live
+  ) {
     self.store = store
-    managesLoginItem = manageLoginItem && store != nil
+    self.loginItemLocation = manageLoginItem && store != nil ? loginItemLocation : nil
     // A pinned list with no version key predates versioning: treat it as oldest.
     let savedVersion = store?.object(forKey: Self.pinnedSchemaVersionKey) as? Int ?? 0
     pinned = Self.migratedPins(
@@ -58,7 +67,7 @@ final class AppSettings: ObservableObject {
     showDescriptions = store?.object(forKey: "showDescriptions") as? Bool ?? false
     groupDropdown = store?.object(forKey: "groupDropdown") as? Bool ?? true
     autoRefresh = store?.object(forKey: "autoRefresh") as? Bool ?? true
-    launchAtLogin = managesLoginItem && LoginItem.isEnabled
+    launchAtLogin = self.loginItemLocation.map(LoginItem.isEnabled(at:)) ?? false
 
     store?.set(pinned, forKey: "pinned")
     store?.set(Self.currentPinnedSchemaVersion, forKey: Self.pinnedSchemaVersionKey)
@@ -137,7 +146,7 @@ final class AppSettings: ObservableObject {
 /// a stable Developer ID.
 ///
 /// The app never calls `launchctl`. launchd reads `~/Library/LaunchAgents` at
-/// login, so the plist's presence is the whole setting. Loading it into the
+/// login, so the app only needs to maintain the plist. Loading it into the
 /// current session breaks the app both ways:
 /// - `bootstrap` of a RunAtLoad job makes launchd start a second copy of the
 ///   executable immediately (launchd bypasses LaunchServices), leaving two menu
@@ -171,29 +180,37 @@ enum LoginItem {
   static var executablePath: String { Location.live.executablePath }
 
   static func isEnabled(at location: Location) -> Bool {
-    FileManager.default.fileExists(atPath: location.plistURL.path)
+    guard let data = try? Data(contentsOf: location.plistURL),
+      let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
+        as? [String: Any],
+      plist["Label"] as? String == label, plist["RunAtLoad"] as? Bool == true,
+      let arguments = plist["ProgramArguments"] as? [String], arguments.count == 1,
+      let path = arguments.first, path.hasPrefix("/")
+    else { return false }
+    return URL(fileURLWithPath: path).resolvingSymlinksInPath()
+      == URL(fileURLWithPath: location.executablePath).resolvingSymlinksInPath()
   }
 
   /// Enabling always rewrites the plist so a stale executable path is
   /// corrected; disabling removes it. Neither touches the running launchd session.
-  static func set(_ enabled: Bool, at location: Location = .live) {
+  static func set(_ enabled: Bool, at location: Location = .live) throws {
     let fm = FileManager.default
     let url = location.plistURL
     if enabled {
-      try? fm.createDirectory(at: location.directory, withIntermediateDirectories: true)
+      try fm.createDirectory(at: location.directory, withIntermediateDirectories: true)
       let plist: [String: Any] = [
         "Label": label,
         "ProgramArguments": [location.executablePath],
         "RunAtLoad": true,
         "KeepAlive": false,
       ]
-      guard
-        let data = try? PropertyListSerialization.data(
-          fromPropertyList: plist, format: .xml, options: 0)
-      else { return }
-      try? data.write(to: url)
-    } else {
-      try? fm.removeItem(at: url)
+      let data = try PropertyListSerialization.data(
+        fromPropertyList: plist, format: .xml, options: 0)
+      try data.write(to: url, options: .atomic)
+    } else if unlink(url.path) != 0 {
+      // Only unlink the agent file, even if its path was replaced with a directory.
+      let code = errno
+      if code != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
     }
   }
 }

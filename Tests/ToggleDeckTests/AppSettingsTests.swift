@@ -108,7 +108,7 @@ struct LoginItemTests {
   func testEnablingCreatesValidPlistAndMissingDirectory() throws {
     try withLocation { location in
       #expect(!FileManager.default.fileExists(atPath: location.directory.path))
-      LoginItem.set(true, at: location)
+      try LoginItem.set(true, at: location)
       #expect(LoginItem.isEnabled(at: location))
       let plist = try readPlist(location)
       #expect(plist["Label"] as? String == "com.user.toggledeck")
@@ -123,20 +123,74 @@ struct LoginItemTests {
     try withLocation { location in
       var stale = location
       stale.executablePath = "/old/build/ToggleDeck"
-      LoginItem.set(true, at: stale)
-      LoginItem.set(true, at: location)
+      try LoginItem.set(true, at: stale)
+      #expect(!LoginItem.isEnabled(at: location))
+      try LoginItem.set(true, at: location)
       let plist = try readPlist(location)
       #expect(plist["ProgramArguments"] as? [String] == [location.executablePath])
     }
   }
 
   @Test
-  func testDisablingRemovesFileAndIsHarmlessWhenAbsent() {
-    withLocation { location in
-      LoginItem.set(false, at: location)
+  func testMalformedAgentCanBeRepaired() throws {
+    try withLocation(path: "/Volumes/Work & Home/ToggleDeck") { location in
+      try FileManager.default.createDirectory(
+        at: location.directory, withIntermediateDirectories: true)
+      try Data("<plist><string>Work & Home</string></plist>".utf8).write(to: location.plistURL)
       #expect(!LoginItem.isEnabled(at: location))
-      LoginItem.set(true, at: location)
-      LoginItem.set(false, at: location)
+      try LoginItem.set(true, at: location)
+      #expect(LoginItem.isEnabled(at: location))
+      let plist = try readPlist(location)
+      #expect(plist["ProgramArguments"] as? [String] == [location.executablePath])
+    }
+  }
+
+  @MainActor
+  @Test
+  func testSettingsReportsWriteAndRemoveFailuresAndClearsFeedbackAfterRetry() throws {
+    try withLocation { location in
+      let suite = "com.user.toggledeck.tests.\(UUID().uuidString)"
+      let store = try #require(UserDefaults(suiteName: suite))
+      defer { store.removePersistentDomain(forName: suite) }
+      let settings = AppSettings(store: store, loginItemLocation: location)
+      let fm = FileManager.default
+
+      // A regular file occupying the directory path prevents agent creation.
+      try fm.createDirectory(
+        at: location.directory.deletingLastPathComponent(),
+        withIntermediateDirectories: true)
+      try Data().write(to: location.directory)
+      settings.launchAtLogin = true
+      #expect(!settings.launchAtLogin)
+      #expect(settings.loginItemError?.contains("enable launch at login") == true)
+      #expect(settings.loginItemError?.contains("LaunchAgents") == true)
+
+      try fm.removeItem(at: location.directory)
+      settings.launchAtLogin = true
+      #expect(settings.launchAtLogin)
+      #expect(settings.loginItemError == nil)
+
+      // An immutable agent remains readable and active when removal fails.
+      try fm.setAttributes([.immutable: true], ofItemAtPath: location.plistURL.path)
+      defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: location.plistURL.path) }
+      settings.launchAtLogin = false
+      #expect(settings.launchAtLogin)
+      #expect(settings.loginItemError?.contains("disable launch at login") == true)
+
+      try fm.setAttributes([.immutable: false], ofItemAtPath: location.plistURL.path)
+      settings.launchAtLogin = false
+      #expect(!settings.launchAtLogin)
+      #expect(settings.loginItemError == nil)
+    }
+  }
+
+  @Test
+  func testDisablingRemovesFileAndIsHarmlessWhenAbsent() throws {
+    try withLocation { location in
+      try LoginItem.set(false, at: location)
+      #expect(!LoginItem.isEnabled(at: location))
+      try LoginItem.set(true, at: location)
+      try LoginItem.set(false, at: location)
       #expect(!LoginItem.isEnabled(at: location))
       #expect(!FileManager.default.fileExists(atPath: location.plistURL.path))
     }

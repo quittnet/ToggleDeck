@@ -463,12 +463,13 @@ struct DropdownView: View {
     case .header:
       EmptyView()
     case .row(let spec):
+      let state = engine.state(spec.id)
       DropdownControlRow(
-        spec: spec, state: engine.state(spec.id),
+        spec: spec, state: state,
         showDescriptions: settings.showDescriptions, isFocused: showsFocus(spec.id),
         snapshot: snapshotSearch != nil, trailingReserve: browsing ? pinWidth : 0
       ) {
-        Task { await engine.set(spec.id, on: !engine.state(spec.id).isOn) }
+        Task { await engine.setFromControl(spec.id, on: !state.isOn) }
       }
       .focused($focusedControl, equals: spec.id)
       .contextMenu { ControlContextMenu(spec: spec, engine: engine, settings: settings) }

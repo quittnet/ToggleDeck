@@ -168,7 +168,7 @@ struct ExperienceTests {
     await engine.refreshAll()
     await backend.pauseNextWiFiRead()
     let oldRefresh = Task {
-      if single { await engine.refresh("wifi") } else { await engine.refreshAll() }
+      if single { _ = await engine.refresh("wifi") } else { await engine.refreshAll() }
     }
     await backend.waitUntilPaused()
     await engine.set("wifi", on: true)

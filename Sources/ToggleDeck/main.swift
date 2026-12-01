@@ -1,16 +1,10 @@
 import AppKit
 
-// Bluetooth helper mode. The parent process re-executes this binary rather than
-// calling IOBluetooth itself, because CoreBluetooth aborts instead of returning
-// an error when TCC denies it. Keep this check first: it must not touch AppKit.
-if CommandLine.arguments.contains("--bt-get") || CommandLine.arguments.contains("--bt-set") {
-  exit(Bridges.runBluetoothHelper(CommandLine.arguments))
-}
-
 // Anything the parser rejects is a typo. Falling through to the menu bar app
 // would hide the mistake behind a process that only ends when the user quits it.
 switch CLI.parse(Array(CommandLine.arguments.dropFirst())) {
 case .invalid(let message): exit(CLI.argumentError(message))
+case .bluetoothHelper(let command): exit(Bridges.runBluetoothHelper(command))
 case .help: exit(CLI.usage())
 case .version: exit(CLI.version())
 case .get(let id): exit(CLI.get(id))
@@ -25,11 +19,9 @@ case .cursorColors(let value): exit(CLI.cursorColors(value))
 case .selfTest(let verbose, let out): exit(SelfTest.run(verbose: verbose, out: out))
 case .makeIcon(let path): exit(IconGenerator.run(output: path))
 case .render(let prefix):
-  RenderTest.run(prefix: prefix)
-  exit(0)
+  exit(PNGExport.exitStatus { try RenderTest.run(prefix: prefix) })
 case .renderDropdown(let prefix):
-  DropdownPreview.render(prefix: prefix)
-  exit(0)
+  exit(PNGExport.exitStatus { try DropdownPreview.render(prefix: prefix) })
 case .previewDropdown:
   DropdownPreview.run()
   exit(0)

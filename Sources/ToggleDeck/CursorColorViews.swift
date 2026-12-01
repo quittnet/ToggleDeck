@@ -171,10 +171,7 @@ struct CursorColorPicker: View {
       VStack(alignment: .leading, spacing: 6) {
         DeckSectionLabel(title: "Pointer Size")
         PointerSizeChips(current: pointer.available ? pointer.settings.scale : nil) { scale in
-          Task {
-            await pointer.apply(
-              PointerSettings(scale: scale, shakeToFind: pointer.settings.shakeToFind))
-          }
+          Task { await pointer.apply(.scale(scale)) }
         }
         .disabled(pointerLocked)
       }
@@ -187,10 +184,7 @@ struct CursorColorPicker: View {
           isOn: Binding(
             get: { pointer.settings.shakeToFind },
             set: { enabled in
-              Task {
-                await pointer.apply(
-                  PointerSettings(scale: pointer.settings.scale, shakeToFind: enabled))
-              }
+              Task { await pointer.apply(.shakeToFind(enabled)) }
             })
         )
         .toggleStyle(.switch).controlSize(.small).labelsHidden()

@@ -58,7 +58,7 @@ enum SelfTest {
 
     for spec in Catalog.all {
       let t0 = Date()
-      let st = ToggleEngine.read(spec)
+      let st = CLI.reportedState(spec) { ToggleEngine.read($0) }
       let dt = Date().timeIntervalSince(t0)
       if dt > 0.25 { slow.append((spec.id, dt)) }
       if !st.supported { unsupported.append(spec) }

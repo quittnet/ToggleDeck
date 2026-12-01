@@ -10,21 +10,42 @@ import SwiftUI
 /// to read the value back.
 @MainActor
 final class ToggleEngine: ObservableObject {
-  static let shared = ToggleEngine()
+  static let shared = ToggleEngine(
+    prepareMute: { await Task.detached { AudioSystem.prepareMute() }.value })
 
   @Published private(set) var states: [String: ToggleState] = [:]
   @Published private(set) var isRefreshing = false
   /// Most recent failure, surfaced as a banner.
-  @Published var banner: String?
-
-  private var bannerControlID: String?
-
-  /// Shows a message that no single control owns, such as a scene that left
-  /// switches unchanged. A later success on one control does not clear it.
-  func reportSummary(_ message: String) {
-    bannerControlID = nil
-    banner = message
+  @Published var banner: String? {
+    didSet {
+      bannerSource = nil
+      bannerRevision += 1
+    }
   }
+
+  private enum BannerSource: Equatable {
+    case control(String)
+    case scene(UUID)
+  }
+
+  private var bannerSource: BannerSource?
+  private(set) var bannerRevision: UInt64 = 0
+
+  private func showBanner(_ message: String, source: BannerSource) {
+    banner = message
+    bannerSource = source
+  }
+
+  /// Updates a scene's summary without replacing feedback published during its apply.
+  func reportSceneResult(_ message: String?, for sceneID: UUID, since revision: UInt64) {
+    if let message {
+      guard banner == nil || bannerRevision == revision else { return }
+      showBanner(message, source: .scene(sceneID))
+    } else if bannerSource == .scene(sceneID), bannerRevision == revision {
+      banner = nil
+    }
+  }
+
   private var pendingRestarts: Set<Service> = []
   private var restartWorkItem: DispatchWorkItem?
   /// Bumped on every scheduled restart so a superseded work item can tell it has
@@ -39,17 +60,21 @@ final class ToggleEngine: ObservableObject {
   private let reader: Reader?
   private let writer: Writer?
   private let verificationDelay: UInt64
+  /// Advances when a read starts and when a write starts or finishes.
   private var revisions: [String: UInt64] = [:]
   /// Value the user last asked for. A later read that matches it retires the failure.
   private var requested: [String: Bool] = [:]
+  /// Explicit Refresh can clear an existing failure on a read started after this revision.
+  private var clearErrorAfterRevision: [String: UInt64] = [:]
   private var awakeTask: Task<Void, Never>?
   /// Set when an explicit Refresh arrives while another pass is running.
-  private var pendingClearingRefresh = false
+  private var pendingExplicitRefresh = false
 
   init(
     preview: Bool = false, reader: Reader? = nil, writer: Writer? = nil,
-    verificationDelay: UInt64 = 350_000_000
+    verificationDelay: UInt64 = 350_000_000, prepareMute: MuteReader? = nil
   ) {
+    self.prepareMute = prepareMute
     self.reader = reader
     self.writer = writer
     self.verificationDelay = verificationDelay
@@ -74,6 +99,63 @@ final class ToggleEngine: ObservableObject {
   }
 
   func state(_ id: String) -> ToggleState { states[id] ?? ToggleState() }
+
+  // MARK: - Mute Sound
+
+  typealias MuteReader = @Sendable () async -> AudioMuteTarget?
+  private let prepareMute: MuteReader?
+  private var muteToggleInProgress = false
+  private var pendingMuteRefresh = false
+
+  /// The control supplies the selected position. A fresh read reconciles the
+  /// displayed state if the output changed before its notification arrived.
+  func setFromControl(_ id: String, on: Bool) async {
+    guard id == "muteOutput", !isPreview else {
+      await set(id, on: on)
+      return
+    }
+    guard !muteToggleInProgress, !state(id).busy else { return }
+    muteToggleInProgress = true
+    defer { muteToggleInProgress = false }
+    // Retry once if an overlapping refresh supersedes the click's read.
+    for _ in 0..<2 {
+      guard !Task.isCancelled, !state(id).busy else { return }
+      if let prepareMute {
+        let revision = beginRead(id)
+        if let target = await prepareMute() {
+          let live = ToggleState(isOn: target.isMuted, stale: false)
+          guard storeRead(id, live, startedAt: revision) else { continue }
+          guard !Task.isCancelled, target.isMuted != on else { return }
+          await set(id, on: on, using: { _, value in await target.setMuted(value) })
+          if state(id).error != nil { await refreshMuteOutput() }
+          return
+        }
+      }
+      // Some outputs support the catalog's software mute without exposing
+      // writable HAL mute properties. Refresh that control before writing it.
+      guard await refresh(id, clearError: false) else { continue }
+      let current = state(id)
+      guard !Task.isCancelled, current.supported, !current.stale, !current.busy, current.isOn != on
+      else { return }
+      await set(id, on: on)
+      return
+    }
+  }
+
+  func refreshMuteOutput() async {
+    guard !isPreview else { return }
+    if state("muteOutput").busy {
+      pendingMuteRefresh = true
+    } else {
+      await refresh("muteOutput", clearError: false)
+    }
+  }
+
+  private func finishMuteWrite() {
+    guard pendingMuteRefresh else { return }
+    pendingMuteRefresh = false
+    Task { await refreshMuteOutput() }
+  }
 
   // MARK: - Reading
 
@@ -162,77 +244,74 @@ final class ToggleEngine: ObservableObject {
     }
   }
 
-  /// A read begun before a write must never replace the write's verified value.
-  nonisolated static func acceptsRead(startedAt: UInt64, current: UInt64, busy: Bool) -> Bool {
-    startedAt == current && !busy
+  private func beginRead(_ id: String) -> UInt64 {
+    revisions[id, default: 0] += 1
+    return revisions[id, default: 0]
   }
 
-  /// `clearError` is for an explicit Refresh. Automatic reads keep a failure
-  /// until the Mac reports the value the user asked for.
+  /// `clearError` lets a subsequent read dismiss existing failures after an explicit Refresh.
   func refreshAll(clearError: Bool = false) async {
+    if clearError, case .scene = bannerSource { banner = nil }
     guard !isPreview else { return }
+    if clearError {
+      for (id, state) in states where state.error != nil {
+        clearErrorAfterRevision[id] = revisions[id, default: 0]
+      }
+    }
     guard !isRefreshing else {
       // An explicit Refresh pressed while the dropdown's automatic pass is
-      // still waiting on Bluetooth must not vanish: the running pass cannot
-      // clear errors, so queue one clearing pass behind it. Repeated presses
-      // coalesce into that single pass.
-      if clearError { pendingClearingRefresh = true }
+      // still waiting on Bluetooth requests a new read of every control.
+      // Repeated presses coalesce into one follow-up pass.
+      if clearError { pendingExplicitRefresh = true }
       return
     }
     // Held across the follow-up pass too, so the spinner does not blink off
     // between the two.
     isRefreshing = true
     defer { isRefreshing = false }
-    var clear = clearError
-    while true {
-      await refreshPass(clearError: clear)
-      guard pendingClearingRefresh else { break }
-      pendingClearingRefresh = false
-      clear = true
-    }
+    repeat {
+      pendingExplicitRefresh = false
+      await refreshPass()
+    } while pendingExplicitRefresh
   }
 
-  private func refreshPass(clearError: Bool) async {
-    let started = revisions
+  private func refreshPass() async {
     let cheap = reader == nil ? Catalog.all.filter { Self.isCheapRead($0) } : []
     let costly = Catalog.all.filter { spec in !cheap.contains { $0.id == spec.id } }
 
     for spec in cheap where !state(spec.id).busy {
+      let revision = beginRead(spec.id)
       let value = Self.read(spec)
-      guard
-        Self.acceptsRead(
-          startedAt: started[spec.id, default: 0],
-          current: revisions[spec.id, default: 0], busy: state(spec.id).busy)
-      else { continue }
-      storeRead(spec.id, value, clearError: clearError)
+      storeRead(spec.id, value, startedAt: revision)
     }
 
     let reader = self.reader
-    await withTaskGroup(of: (String, ToggleState).self) { group in
-      for spec in costly {
+    await withTaskGroup(of: (String, UInt64, ToggleState).self) { group in
+      for spec in costly where !state(spec.id).busy {
+        let revision = beginRead(spec.id)
         group.addTask {
           let value: ToggleState
           if let reader { value = await reader(spec, false) } else { value = Self.read(spec) }
-          return (spec.id, value)
+          return (spec.id, revision, value)
         }
       }
       // Paint each result immediately. Bluetooth or a slow script must not
       // hold every other control in its initial loading state.
-      for await (id, value) in group {
-        guard
-          Self.acceptsRead(
-            startedAt: started[id, default: 0],
-            current: revisions[id, default: 0], busy: state(id).busy)
-        else { continue }
-        storeRead(id, value, clearError: clearError)
+      for await (id, revision, value) in group {
+        storeRead(id, value, startedAt: revision)
       }
     }
     lastRefreshed = Date()
   }
 
-  func refresh(_ id: String, clearError: Bool = true) async {
-    guard !isPreview, let spec = Catalog.byID[id], !state(id).busy else { return }
-    let revision = revisions[id, default: 0]
+  @discardableResult
+  func refresh(_ id: String, clearError: Bool = true) async -> Bool {
+    guard let spec = Catalog.byID[id], !state(id).busy else { return false }
+    if isPreview { return true }
+    if clearError, state(id).error != nil {
+      clearErrorAfterRevision[id] = revisions[id, default: 0]
+    }
+    let revision = beginRead(id)
     let reader = self.reader
     let value: ToggleState
     if let reader {
@@ -240,29 +319,26 @@ final class ToggleEngine: ObservableObject {
     } else {
       value = await Task.detached { Self.read(spec) }.value
     }
-    guard
-      Self.acceptsRead(
-        startedAt: revision, current: revisions[id, default: 0],
-        busy: state(id).busy)
-    else { return }
-    storeRead(id, value, clearError: clearError)
+    return storeRead(id, value, startedAt: revision)
   }
 
   /// Keeps a failed write visible until Refresh, or until the read matches it.
-  private func storeRead(_ id: String, _ value: ToggleState, clearError: Bool) {
+  @discardableResult
+  private func storeRead(_ id: String, _ value: ToggleState, startedAt revision: UInt64) -> Bool {
+    guard revision == revisions[id], !state(id).busy else { return false }
     var next = value
+    let clearError = clearErrorAfterRevision[id].map { revision > $0 } ?? false
     let matched = value.supported && !value.stale && requested[id] == value.isOn
     if clearError || matched {
+      clearErrorAfterRevision[id] = nil
       next.error = nil
       requested[id] = nil
-      if bannerControlID == id {
-        banner = nil
-        bannerControlID = nil
-      }
+      if bannerSource == .control(id) { banner = nil }
     } else {
       next.error = state(id).error
     }
     states[id] = next
+    return true
   }
 
   /// Timed sessions live in this process and never survive quitting the app.
@@ -293,7 +369,9 @@ final class ToggleEngine: ObservableObject {
 
   // MARK: - Writing
 
-  func set(_ id: String, on: Bool) async {
+  func set(
+    _ id: String, on: Bool, showErrorBanner: Bool = true, using writerOverride: Writer? = nil
+  ) async {
     guard let spec = Catalog.byID[id] else { return }
     if isPreview {
       var value = state(id)
@@ -313,8 +391,10 @@ final class ToggleEngine: ObservableObject {
     // shells with nondeterministic ordering.
     guard !st.busy else { return }
 
+    defer { if id == "muteOutput" { finishMuteWrite() } }
     revisions[id, default: 0] += 1
     requested[id] = on
+    clearErrorAfterRevision[id] = nil
 
     // Show the new position immediately; correct it if the write is rejected.
     let previous = st.isOn
@@ -324,7 +404,7 @@ final class ToggleEngine: ObservableObject {
     states[id] = st
 
     let outcome: String?
-    if let writer {
+    if let writer = writerOverride ?? writer {
       outcome = await writer(spec, on)
     } else {
       outcome = await Task.detached { Self.performWrite(spec, on: on) }.value
@@ -335,10 +415,10 @@ final class ToggleEngine: ObservableObject {
       s.isOn = previous
       s.busy = false
       s.error = failure
+      s.positionUnconfirmed = true
       revisions[id, default: 0] += 1
       states[id] = s
-      bannerControlID = id
-      banner = "\(spec.title): \(failure)"
+      if showErrorBanner { showBanner("\(spec.title): \(failure)", source: .control(id)) }
       return
     }
 
@@ -359,18 +439,15 @@ final class ToggleEngine: ObservableObject {
         s.supported = st.supported
         s.stale = false
         s.isOn = previous
+        s.positionUnconfirmed = true
       }
-      bannerControlID = id
-      banner = "\(spec.title): \(s.error ?? "the change did not stick.")"
+      if showErrorBanner { showBanner("\(spec.title): \(error)", source: .control(id)) }
     }
     revisions[id, default: 0] += 1
     states[id] = s
     if s.error == nil {
       requested[id] = nil
-      if bannerControlID == id {
-        banner = nil
-        bannerControlID = nil
-      }
+      if bannerSource == .control(id) { banner = nil }
     }
     if id == "keepAwake", s.error == nil { clearAwakeDeadline() }
   }

@@ -41,7 +41,7 @@ struct SceneStrip: View {
       }
     }
     .buttonStyle(SceneChipButtonStyle(isActive: active))
-    .disabled(scenes.applying != nil || empty)
+    .disabled(scenes.isBusy || empty)
     .help(
       empty
         ? "This scene has no switches yet. Edit it in Settings."
@@ -139,9 +139,12 @@ private struct SceneCard: View {
           .textFieldStyle(.plain).font(DeckStyle.cardTitle)
           .accessibilityLabel("Scene name")
         Spacer(minLength: 8)
-        Button("Apply") { Task { await scenes.apply(scene, engine: engine) } }
-          .controlSize(.small)
-          .disabled(scenes.applying != nil || scene.targets.isEmpty)
+        Button("Apply") {
+          let selected = scene
+          Task { await scenes.apply(selected, engine: engine) }
+        }
+        .controlSize(.small)
+        .disabled(scenes.isBusy || scene.targets.isEmpty)
         Button {
           scenes.remove(scene.id)
         } label: {
@@ -161,12 +164,16 @@ private struct SceneCard: View {
       HStack(spacing: 10) {
         addMenu
         Spacer()
-        Button("Use Current Positions") { scenes.capture(scene.id, engine: engine) }
-          .controlSize(.small).disabled(scene.targets.isEmpty)
-          .help("Set each switch in this scene to where it is on your Mac right now")
+        Button(scenes.capturing == scene.id ? "Reading positions…" : "Use Current Positions") {
+          let id = scene.id
+          Task { await scenes.capture(id, engine: engine) }
+        }
+        .controlSize(.small).disabled(scenes.isBusy || scene.targets.isEmpty)
+        .help("Set each switch in this scene to where it is on your Mac right now")
       }
       .settingsRowPadding()
     }
+    .disabled(scenes.capturing == scene.id || scenes.applying == scene.id)
   }
 
   private func targetRow(_ spec: ToggleSpec) -> some View {

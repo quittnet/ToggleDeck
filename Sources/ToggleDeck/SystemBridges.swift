@@ -65,26 +65,30 @@ final class Bridges: @unchecked Sendable {
   // app re-executes itself with --bt-get / --bt-set: a TCC abort then kills a
   // throwaway child, and the parent sees a non-zero exit and falls back.
 
+  enum BluetoothCommand: Equatable {
+    case get
+    case set(Bool)
+  }
+
   /// Entry point for the child process. Runs the private call directly.
-  static func runBluetoothHelper(_ args: [String]) -> Int32 {
+  static func runBluetoothHelper(_ command: BluetoothCommand) -> Int32 {
     guard let h = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
     else { return 2 }
 
-    if args.contains("--bt-get") {
+    switch command {
+    case .get:
       guard let sym = dlsym(h, "IOBluetoothPreferenceGetControllerPowerState") else { return 2 }
       let get = unsafeBitCast(sym, to: BTGetPower.self)
       print(get() != 0 ? "1" : "0")
       return 0
+    case .set(let on):
+      guard let sym = dlsym(h, "IOBluetoothPreferenceSetControllerPowerState") else { return 2 }
+      let set = unsafeBitCast(sym, to: BTSetPower.self)
+      set(on ? 1 : 0)
+      // Give the daemon a moment to apply before the process exits.
+      usleep(500_000)
+      return 0
     }
-
-    guard let idx = args.firstIndex(of: "--bt-set"), idx + 1 < args.count,
-      let sym = dlsym(h, "IOBluetoothPreferenceSetControllerPowerState")
-    else { return 2 }
-    let set = unsafeBitCast(sym, to: BTSetPower.self)
-    set(args[idx + 1] == "1" ? 1 : 0)
-    // Give the daemon a moment to apply before the process exits.
-    usleep(500_000)
-    return 0
   }
 
   private var selfExecutable: String? {

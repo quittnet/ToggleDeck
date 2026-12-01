@@ -49,6 +49,9 @@ struct CLIParseTests {
     #expect(CLI.parse(["--help"]) == .help)
     #expect(CLI.parse(["-h"]) == .help)
     #expect(CLI.parse(["--version"]) == .version)
+    #expect(CLI.parse(["--bt-get"]) == .bluetoothHelper(.get))
+    #expect(CLI.parse(["--bt-set", "0"]) == .bluetoothHelper(.set(false)))
+    #expect(CLI.parse(["--bt-set", "1"]) == .bluetoothHelper(.set(true)))
     #expect(CLI.parse(["--get", "darkMode"]) == .get("darkMode"))
     #expect(CLI.parse(["--set", "wifi", "0"]) == .set("wifi", "0"))
     #expect(CLI.parse(["--toggle", "wifi"]) == .toggle("wifi"))
@@ -97,6 +100,13 @@ struct CLIParseTests {
       ["--selftest", "--out", "--verbose"], ["--selftest", "--verbose", "--verbose"],
       ["--selftest", "extra"], ["--make-icon"], ["--make-icon", "a", "b"], ["--render"],
       ["--render", "a", "b"], ["--render-dropdown"], ["--preview-dropdown", "x"],
+      ["--version", "--bt-get"], ["--bt-get", "--version"], ["--bt-get", "--bt-set", "1"],
+      ["--bt-set"], ["--bt-set", "yes"], ["--bt-set", ""], ["--bt-set", "2"],
+      ["--bt-set", "0", "extra"], ["--bt-set", "1", "--bt-get"],
+      ["--set", "darkMode", "--bt-get"], ["--cursor-colors", "--bt-get"],
+      ["--make-icon", "--bt-get"], ["--render", "--bt-set"], ["--render-dropdown", "--bogus"],
+      ["--diagnose-popover", "--bt-get"], ["--diagnose-popover", ""], ["--make-icon", ""],
+      ["--selftest", "--out", ""], ["--selftest", "--out", "-h"], ["--list", "-h"],
     ])
   func rejectedShapes(arguments: [String]) {
     guard case .invalid(let message) = CLI.parse(arguments) else {
@@ -121,6 +131,24 @@ struct CLIParseTests {
 
 @Suite("CLI commands with a fake environment")
 struct CLICommandTests {
+  @Test
+  func getPrintsOneBooleanOrReportsWhyItCannotRead() {
+    let h = Harness()
+    h.state("darkMode", on: true)
+    h.state("wifi", on: false)
+    h.state("bluetooth", on: false, supported: false)
+
+    #expect(CLI.get("darkMode", env: h.env()) == 0)
+    #expect(CLI.get("wifi", env: h.env()) == 0)
+    #expect(CLI.get("bluetooth", env: h.env()) == 3)
+    #expect(CLI.get("keepAwake", env: h.env()) == 3)
+    #expect(CLI.get("unknown", env: h.env()) == 2)
+    #expect(h.reads == ["darkMode", "wifi", "bluetooth"])
+    #expect(h.out == ["1", "0"])
+    #expect(h.err.count == 3)
+    #expect(h.writes.isEmpty)
+  }
+
   @Test
   func toggleFlipsTheReadValueAndVerifies() async {
     for current in [true, false] {
@@ -257,6 +285,16 @@ struct CLICommandTests {
 @MainActor
 @Suite("Self-test exit status")
 struct SelfTestTests {
+  @Test
+  func processLocalKeepAwakeIsUnavailableToTheReport() throws {
+    let spec = try #require(Catalog.byID["keepAwake"])
+    let state = CLI.reportedState(spec) { _ in
+      Issue.record("the self-test process cannot read the menu bar app's assertion")
+      return ToggleState(isOn: false, stale: false)
+    }
+    #expect(!state.supported)
+  }
+
   @Test
   func unwritableOutPathIsReported() throws {
     let dir = FileManager.default.temporaryDirectory

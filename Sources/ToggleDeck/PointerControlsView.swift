@@ -65,11 +65,12 @@ struct PointerControlsView: View {
           isOn: Binding(
             get: { pointer.settings.shakeToFind },
             set: { enabled in
-              cancelPendingChange()
-              let scale = draftScale
+              // A keyboard size edit is debounced. Let it finish as its own
+              // field-specific write before applying this switch.
+              let sizeEdit = pendingChange
               Task { @MainActor in
-                await pointer.apply(PointerSettings(scale: scale, shakeToFind: enabled))
-                draftScale = pointer.settings.scale
+                await sizeEdit?.value
+                await pointer.apply(.shakeToFind(enabled))
               }
             })
         )
@@ -92,11 +93,8 @@ struct PointerControlsView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .onAppear { draftScale = pointer.settings.scale }
-    .onChange(of: pointer.settings) { old, new in
-      if !isDragging, !old.matches(new) {
-        cancelPendingChange()
-        draftScale = new.scale
-      }
+    .onChange(of: pointer.settings.scale) { _, scale in
+      if !isDragging, pendingChange == nil { draftScale = scale }
     }
     .onDisappear { cancelPendingChange() }
     .task { await pointer.refresh(clearError: false) }
@@ -129,7 +127,7 @@ struct PointerControlsView: View {
   }
 
   private func applyScale(_ scale: Double) async {
-    await pointer.apply(PointerSettings(scale: scale, shakeToFind: pointer.settings.shakeToFind))
+    await pointer.apply(.scale(scale))
     draftScale = pointer.settings.scale
   }
 }

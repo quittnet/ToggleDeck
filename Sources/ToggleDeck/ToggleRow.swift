@@ -139,7 +139,7 @@ struct ToggleRow: View {
           isOn: Binding(
             get: { st.isOn },
             set: { newValue in
-              Task { await engine.set(spec.id, on: newValue) }
+              Task { await engine.setFromControl(spec.id, on: newValue) }
             }
           )
         )

@@ -241,4 +241,6 @@ struct ToggleState: Sendable {
   var error: String?
   /// True until the first successful read.
   var stale: Bool = true
+  /// True when the displayed position came from the cache after an unconfirmed write.
+  var positionUnconfirmed: Bool = false
 }

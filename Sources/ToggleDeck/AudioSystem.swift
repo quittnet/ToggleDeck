@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import os
 
 struct AudioOutput: Identifiable, Equatable, Sendable {
   let uid: String
@@ -37,9 +38,44 @@ struct AudioSnapshot: Equatable, Sendable {
   }
 }
 
+/// A mute reading paired with a writer for the device it came from.
+struct AudioMuteTarget: Sendable {
+  let isMuted: Bool
+  let setMuted: @Sendable (Bool) async -> String?
+}
+
+/// Per-channel hardware loses its relative levels when all the channels reach zero.
+struct AudioVolumeBalance {
+  private var beforeSilence: [String: [UInt32: Double]] = [:]
+
+  mutating func apply(
+    _ value: Double, uid: String, levels: [UInt32: Double], write: (UInt32, Double) -> Bool
+  ) -> Bool {
+    let reference: [UInt32: Double]
+    if levels.values.max() == 0, let previous = beforeSilence[uid], previous.keys == levels.keys {
+      reference = previous
+    } else {
+      reference = levels
+    }
+    let peak = reference.values.max() ?? 0
+    var written: [(UInt32, Double)] = []
+    for (channel, oldLevel) in levels.sorted(by: { $0.key < $1.key }) {
+      let scaled = peak > 0 ? value * (reference[channel] ?? oldLevel) / peak : value
+      guard write(channel, scaled) else {
+        for (channel, oldLevel) in written { _ = write(channel, oldLevel) }
+        return false
+      }
+      written.append((channel, oldLevel))
+    }
+    beforeSilence[uid] = value == 0 && levels.count > 1 && peak > 0 ? reference : nil
+    return true
+  }
+}
+
 /// Public HAL properties only. Reading and installing listeners never changes audio settings.
 enum AudioSystem {
   private static let system = AudioObjectID(kAudioObjectSystemObject)
+  private static let balance = OSAllocatedUnfairLock(initialState: AudioVolumeBalance())
 
   static func read() -> AudioSnapshot? {
     guard let outputs = outputs(),
@@ -83,32 +119,69 @@ enum AudioSystem {
     guard !controls.isEmpty, controls.allSatisfy(\.settable) else {
       return "Adjust volume on this device."
     }
-    // Preserve the stereo balance when the device has channel controls instead of a master.
-    let largest = controls.map(\.value).max() ?? 0
-    var written: [VolumeControl] = []
-    for control in controls {
-      var scalar = Float32(largest > 0 ? value * control.value / largest : value)
-      var property = address(
-        kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeOutput,
-        element: control.element)
-      let status = AudioObjectSetPropertyData(
-        device.deviceID, &property, 0, nil, UInt32(MemoryLayout<Float32>.size), &scalar)
-      if status != noErr {
-        // A second-channel failure should not leave the balance changed where rollback is possible.
-        for previous in written {
-          var old = Float32(previous.value)
-          var oldProperty = address(
-            kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeOutput,
-            element: previous.element)
-          _ = AudioObjectSetPropertyData(
-            device.deviceID, &oldProperty, 0, nil, UInt32(MemoryLayout<Float32>.size), &old)
-        }
-        return "The volume could not be changed. Refresh or adjust it on this device."
+    let levels = Dictionary(uniqueKeysWithValues: controls.map { ($0.element, $0.value) })
+    let applied = balance.withLock { balance in
+      balance.apply(value, uid: uid, levels: levels) { element, level in
+        var scalar = Float32(level)
+        var property = address(
+          kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeOutput, element: element
+        )
+        return AudioObjectSetPropertyData(
+          device.deviceID, &property, 0, nil, UInt32(MemoryLayout<Float32>.size), &scalar) == noErr
       }
-      written.append(control)
     }
-    // Volume scalar changes deliberately leave all mute properties untouched.
-    return nil
+    return applied ? nil : "The volume could not be changed. Refresh or adjust it on this device."
+  }
+
+  static func prepareMute() -> AudioMuteTarget? {
+    guard let device = uint32(system, kAudioHardwarePropertyDefaultOutputDevice),
+      let uid = string(device, kAudioDevicePropertyDeviceUID)
+    else { return nil }
+    let controls = muteControls(device)
+    guard !controls.isEmpty,
+      controls.allSatisfy({ control in
+        settable(
+          device, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput,
+          element: control.element)
+      })
+    else { return nil }
+    return AudioMuteTarget(isMuted: controls.allSatisfy(\.muted)) { enabled in
+      await Task.detached { setMuted(enabled, device: device, uid: uid) }.value
+    }
+  }
+
+  private static func setMuted(_ enabled: Bool, device: AudioDeviceID, uid: String) -> String? {
+    let routeChanged =
+      "The output changed before mute was confirmed. Try again on the current output."
+    guard uint32(system, kAudioHardwarePropertyDefaultOutputDevice) == device,
+      string(device, kAudioDevicePropertyDeviceUID) == uid
+    else { return routeChanged }
+    let controls = muteControls(device)
+    guard !controls.isEmpty else { return "Mute is unavailable on this output." }
+    var changed: [MuteControl] = []
+    for control in controls where control.muted != enabled {
+      guard writeMute(enabled, device: device, element: control.element) else {
+        // Restore only the channels already changed on this device.
+        if string(device, kAudioDevicePropertyDeviceUID) == uid {
+          for previous in changed {
+            _ = writeMute(previous.muted, device: device, element: previous.element)
+          }
+        }
+        return "The output could not be muted or unmuted. Refresh or open Sound Settings."
+      }
+      changed.append(control)
+    }
+    return uint32(system, kAudioHardwarePropertyDefaultOutputDevice) == device ? nil : routeChanged
+  }
+
+  private static func writeMute(
+    _ enabled: Bool, device: AudioDeviceID, element: AudioObjectPropertyElement
+  ) -> Bool {
+    var property = address(
+      kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput, element: element)
+    var value: UInt32 = enabled ? 1 : 0
+    return AudioObjectSetPropertyData(
+      device, &property, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
   }
 
   private static func outputs() -> [AudioOutput]? {
@@ -120,7 +193,7 @@ enum AudioSystem {
         !streams.isEmpty,
         uint32(
           device, kAudioDevicePropertyDeviceCanBeDefaultDevice,
-          scope: kAudioDevicePropertyScopeOutput) != 0,
+          scope: kAudioDevicePropertyScopeOutput) == 1,
         let uid = string(device, kAudioDevicePropertyDeviceUID), !uid.isEmpty
       else { return nil }
       let name = string(device, kAudioObjectPropertyName) ?? "Audio Output"
@@ -151,26 +224,71 @@ enum AudioSystem {
           element: element))
     }
     if let master = control(kAudioObjectPropertyElementMain) { return [master] }
-    let stereo = uint32Array(
-      device, kAudioDevicePropertyPreferredChannelsForStereo, scope: kAudioDevicePropertyScopeOutput
-    )
-    let channels: [UInt32]
-    if let stereo, stereo.count == 2 { channels = stereo } else { channels = [1, 2] }
+    return channelControls(device, read: control)
+  }
+
+  private struct MuteControl {
+    let element: AudioObjectPropertyElement
+    let muted: Bool
+  }
+
+  private static func muteControls(_ device: AudioDeviceID) -> [MuteControl] {
+    func control(_ element: AudioObjectPropertyElement) -> MuteControl? {
+      guard
+        let value = uint32(
+          device, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput, element: element
+        )
+      else { return nil }
+      return MuteControl(element: element, muted: value != 0)
+    }
+    if let master = control(kAudioObjectPropertyElementMain) { return [master] }
+    return channelControls(device, read: control)
+  }
+
+  /// Device-wide controls must cover all output channels, including separate streams on
+  /// an aggregate output. A missing control makes the corresponding operation unavailable.
+  private static func channelControls<Control>(
+    _ device: AudioDeviceID, read: (AudioObjectPropertyElement) -> Control?
+  ) -> [Control] {
+    guard
+      let streams = uint32Array(
+        device, kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput),
+      !streams.isEmpty
+    else { return [] }
+    return channelControls(streams: streams, channelRange: outputChannelRange, read: read)
+  }
+
+  static func channelControls<Control>(
+    streams: [UInt32], channelRange: (UInt32) -> Range<UInt32>?,
+    read: (AudioObjectPropertyElement) -> Control?
+  ) -> [Control] {
+    var controls: [Control] = []
     var seen = Set<UInt32>()
-    return channels.filter { $0 != 0 && seen.insert($0).inserted }.compactMap(control)
+    for stream in streams {
+      guard let range = channelRange(stream) else { return [] }
+      for channel in range where seen.insert(channel).inserted {
+        guard let control = read(channel) else { return [] }
+        controls.append(control)
+      }
+    }
+    return controls
+  }
+
+  private static func outputChannelRange(_ stream: UInt32) -> Range<UInt32>? {
+    var property = address(kAudioStreamPropertyVirtualFormat)
+    var format = AudioStreamBasicDescription()
+    var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+    guard AudioObjectGetPropertyData(stream, &property, 0, nil, &size, &format) == noErr,
+      size == MemoryLayout<AudioStreamBasicDescription>.size,
+      let first = uint32(stream, kAudioStreamPropertyStartingChannel), first > 0,
+      format.mChannelsPerFrame > 0, format.mChannelsPerFrame <= UInt32.max - first
+    else { return nil }
+    return first..<(first + format.mChannelsPerFrame)
   }
 
   private static func muted(_ device: AudioDeviceID) -> Bool? {
-    if let master = uint32(
-      device, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput)
-    {
-      return master != 0
-    }
-    let channels = volumeControls(device).map(\.element)
-    let values = channels.compactMap {
-      uint32(device, kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput, element: $0)
-    }
-    return values.isEmpty ? nil : values.allSatisfy { $0 != 0 }
+    let controls = muteControls(device)
+    return controls.isEmpty ? nil : controls.allSatisfy(\.muted)
   }
 
   private static func address(
