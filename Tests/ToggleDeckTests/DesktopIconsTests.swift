@@ -101,5 +101,10 @@ struct DesktopIconsTests {
     let refreshed = engine.state(id)
     #expect(refreshed.supported && !refreshed.isOn)
     #expect(refreshed.error != nil && refreshed.positionUnconfirmed)
+    await engine.refresh(id)
+    await engine.refresh(id, clearError: false)
+    #expect(engine.state(id).error == nil && engine.state(id).positionUnconfirmed)
+    let scene = DeckScene(name: "Hide icons", targets: [SceneTarget(id: id, on: false)])
+    #expect(SceneStore.pendingChanges(scene, engine: engine) == scene.targets)
   }
 }

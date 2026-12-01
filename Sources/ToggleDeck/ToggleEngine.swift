@@ -62,7 +62,8 @@ final class ToggleEngine: ObservableObject {
   private let verificationDelay: UInt64
   /// Advances when a read starts and when a write starts or finishes.
   private var revisions: [String: UInt64] = [:]
-  /// Value the user last asked for. A later read that matches it retires the failure.
+  /// Tracks a failed request until readback confirms it, or a dismissed failure
+  /// has a conclusive position. A newer write replaces the request.
   private var requested: [String: Bool] = [:]
   /// Explicit Refresh can clear an existing failure on a read started after this revision.
   private var clearErrorAfterRevision: [String: UInt64] = [:]
@@ -316,16 +317,20 @@ final class ToggleEngine: ObservableObject {
     guard revision == revisions[id], !state(id).busy else { return false }
     var next = value
     let clearError = clearErrorAfterRevision[id].map { revision > $0 } ?? false
-    let matched =
-      value.supported && !value.stale && value.canConfirmWrite && requested[id] == value.isOn
+    let conclusive = value.supported && !value.stale && value.canConfirmWrite
+    let matched = conclusive && requested[id] == value.isOn
     if clearError || matched {
       clearErrorAfterRevision[id] = nil
       next.error = nil
-      requested[id] = nil
       if bannerSource == .control(id) { banner = nil }
     } else {
       next.error = state(id).error
-      if next.error != nil, !value.canConfirmWrite { next.positionUnconfirmed = true }
+    }
+    // Dismissing feedback cannot certify a partial write for Scene capture or apply.
+    if conclusive && next.error == nil {
+      requested[id] = nil
+    } else if requested[id] != nil, !value.canConfirmWrite {
+      next.positionUnconfirmed = true
     }
     states[id] = next
     return true

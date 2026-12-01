@@ -100,6 +100,14 @@ struct PreferenceConfirmationTests {
     #expect(refreshed.error != nil && refreshed.positionUnconfirmed)
     #expect(!SceneStore.isActive(scene, engine: engine))
     #expect(SceneStore.pendingChanges(scene, engine: engine) == [target])
+
+    await engine.refresh(id, clearError: true)
+    #expect(engine.state(id).error == nil && engine.banner == nil)
+    #expect(engine.state(id).positionUnconfirmed)
+    await engine.refresh(id, clearError: false)
+    #expect(engine.state(id).error == nil && engine.state(id).positionUnconfirmed)
+    #expect(!SceneStore.isActive(scene, engine: engine))
+    #expect(SceneStore.pendingChanges(scene, engine: engine) == [target])
     await scenes.capture(capture.id, engine: engine)
     #expect(scenes.scenes[1].targets == capture.targets)
 
@@ -114,5 +122,35 @@ struct PreferenceConfirmationTests {
     #expect(SceneStore.isActive(scene, engine: engine))
     await scenes.capture(capture.id, engine: engine)
     #expect(scenes.scenes[1].targets == [target])
+  }
+
+  @Test(arguments: [false, true])
+  func conclusiveOppositePositionRetiresDismissedRepair(supersedingWrite: Bool) async throws {
+    let domain = "com.user.toggledeck.tests.confirmation.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: domain))
+    defer { store.removePersistentDomain(forName: domain) }
+    let spec = Setting.squareCorners.spec(in: domain)
+    let engine = ToggleEngine(
+      reader: { _, verifying in ToggleEngine.read(spec, verifyingWrite: verifying) },
+      writer: { _, on in ToggleEngine.performWriteForCLI(spec, on: on) }, verificationDelay: 0)
+
+    Setting.squareCorners.seed(store)
+    await engine.refresh(spec.id)
+    await engine.set(spec.id, on: false, using: { _, _ in nil })
+    await engine.refresh(spec.id)
+    #expect(engine.state(spec.id).positionUnconfirmed && engine.state(spec.id).error == nil)
+
+    if supersedingWrite {
+      await engine.set(spec.id, on: true)
+    } else {
+      #expect(ToggleEngine.performWriteForCLI(spec, on: true) == nil)
+      await engine.refresh(spec.id, clearError: false)
+    }
+    #expect(engine.state(spec.id).isOn && !engine.state(spec.id).positionUnconfirmed)
+
+    Setting.squareCorners.seed(store)
+    await engine.refresh(spec.id, clearError: false)
+    let state = engine.state(spec.id)
+    #expect(!state.canConfirmWrite && !state.positionUnconfirmed && state.error == nil)
   }
 }
