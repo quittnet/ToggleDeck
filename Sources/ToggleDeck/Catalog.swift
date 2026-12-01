@@ -266,16 +266,11 @@ enum Catalog {
       "com.apple.WindowManager", "GloballyEnabled", restart: [.windowManager],
       kw: ["stage", "windows"]),
 
-    sh(
-      "showDesktopIcons", "Show Icons on Desktop",
-      "Shows desktop items. Turning this off keeps Finder's desktop menu available.", .desktop,
-      read: "/usr/bin/defaults read com.apple.WindowManager StandardHideDesktopIcons",
-      on:
-        "/usr/bin/defaults write com.apple.finder CreateDesktop -bool true && /usr/bin/defaults write com.apple.WindowManager StandardHideDesktopIcons -bool false",
-      off:
-        "/usr/bin/defaults write com.apple.finder CreateDesktop -bool true && /usr/bin/defaults write com.apple.WindowManager StandardHideDesktopIcons -bool true",
-      parse: { result in Parse.truthy(result).map { !$0 } }, def: true, restart: [.finder, .dock],
-      kw: ["desktop", "clean", "icons", "context menu"]),
+    ToggleSpec(
+      id: "showDesktopIcons", title: "Show Icons on Desktop",
+      detail: "Shows desktop items. Turning this off keeps Finder's desktop menu available.",
+      category: .desktop, backend: .desktopIcons, systemDefault: true, requires: [.restartApp],
+      restarts: [.finder, .dock], keywords: ["desktop", "clean", "icons", "context menu"]),
 
     d(
       "menuBarAutohide", "Auto-Hide Menu Bar",

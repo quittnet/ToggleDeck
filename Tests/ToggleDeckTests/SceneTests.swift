@@ -218,6 +218,31 @@ struct SceneTests {
   }
 
   @Test
+  func desktopSceneRetriesOnlyAnUnconfirmedWritableControl() async {
+    let id = "showDesktopIcons"
+    let scene = DeckScene(name: "Clean desktop", targets: [SceneTarget(id: id, on: false)])
+    let scenes = SceneStore.preview([scene])
+    let hidden = ToggleState(isOn: false, stale: false, canConfirmWrite: false)
+    let engine = ToggleEngine(
+      reader: { _, _ in hidden }, writer: { _, _ in "Scene retried the write." },
+      verificationDelay: 0)
+
+    // A desktop that already hides icons requires no write until a requested change fails.
+    await scenes.apply(scene, engine: engine)
+    #expect(engine.state(id).error == nil && SceneStore.isActive(scene, engine: engine))
+    await engine.set(id, on: false, using: { _, _ in "First write failed." })
+    await scenes.apply(scene, engine: engine)
+    #expect(engine.state(id).error == "Scene retried the write.")
+    #expect(!SceneStore.isActive(scene, engine: engine))
+    #expect(engine.banner?.contains("not confirmed") == true)
+
+    var busy = hidden
+    busy.busy = true
+    busy.positionUnconfirmed = true
+    #expect(SceneStore.pendingChanges(scene, engine: .preview(states: [id: busy])).isEmpty)
+  }
+
+  @Test
   func testApplyRepairsExternalChangesAndRecoversAnUnavailableSwitch() async {
     let backend = SceneBackend()
     let engine = backend.makeEngine()

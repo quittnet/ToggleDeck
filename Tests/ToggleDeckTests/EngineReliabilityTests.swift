@@ -3,23 +3,6 @@ import Testing
 @testable import ToggleDeck
 
 struct EngineReliabilityTests {
-  // MARK: Missing preference keys
-
-  @Test
-  func missingDesktopIconsKeyReadsAsTheSystemDefault() throws {
-    let spec = try #require(Catalog.byID["showDesktopIcons"])
-    let missing = ShellResult(
-      status: 1, out: "",
-      err:
-        "Error: Could not find key 'StandardHideDesktopIcons' in domain 'com.apple.WindowManager'.")
-    let state = ToggleEngine.shellState(spec, result: missing)
-    #expect(state.supported)
-    #expect(!state.stale)
-    #expect(state.isOn == spec.systemDefault)
-    // A write that cannot be read back is still unconfirmed.
-    #expect(!ToggleEngine.shellState(spec, result: missing, verifyingWrite: true).supported)
-  }
-
   // MARK: Low Power Mode
 
   @Test
@@ -65,7 +48,7 @@ struct EngineReliabilityTests {
     var sleeps = 0
     let applied = Bridges.waitForBluetooth(
       true, read: { reads.removeFirst() }, sleep: { _ in sleeps += 1 })
-    #expect(applied)
+    #expect(applied == true)
     #expect(sleeps == 3)
     #expect(reads.count == 1)
   }
@@ -80,7 +63,7 @@ struct EngineReliabilityTests {
         readCount += 1
         return readCount.isMultiple(of: 2) ? nil : true
       }, sleep: { slept += $0 })
-    #expect(!applied)
+    #expect(applied == nil)
     #expect(readCount == 8)
     #expect(slept == 8 * 300_000)
   }

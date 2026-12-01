@@ -91,6 +91,31 @@ enum Prefs {
   }
 }
 
+enum DesktopIcons {
+  private static let finderDesktop = "com.apple.finder CreateDesktop"
+  private static let hiddenIcons = "com.apple.WindowManager StandardHideDesktopIcons"
+
+  static func read(using run: (String) -> ShellResult) -> ToggleState {
+    let desktopResult = run("/usr/bin/defaults read \(finderDesktop)")
+    let hiddenResult = run("/usr/bin/defaults read \(hiddenIcons)")
+    let desktop = Parse.truthy(desktopResult)
+    let hidden = Parse.truthy(hiddenResult)
+    guard desktop != nil || Prefs.isMissingKeyError(desktopResult),
+      hidden != nil || Prefs.isMissingKeyError(hiddenResult)
+    else { return ToggleState(supported: false, stale: false) }
+
+    // Unwritten keys ordinarily enable Finder and show icons. A write explicitly sets both.
+    return ToggleState(
+      isOn: (desktop ?? true) && !(hidden ?? false), stale: false,
+      canConfirmWrite: desktop == true && hidden != nil)
+  }
+
+  static func writeCommand(on: Bool) -> String {
+    "/usr/bin/defaults write \(finderDesktop) -bool true"
+      + " && /usr/bin/defaults write \(hiddenIcons) -bool \(!on)"
+  }
+}
+
 // MARK: - Small helpers used by the catalog
 
 extension DefaultsBacking {

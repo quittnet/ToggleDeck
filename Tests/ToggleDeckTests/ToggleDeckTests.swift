@@ -134,17 +134,17 @@ struct ToggleDeckTests {
   @Test
   func testDesktopItemsToggleKeepsFinderDesktopEnabled() throws {
     let spec = try #require(Catalog.byID["showDesktopIcons"])
-    guard case .shell(_, let on, let off, let parse) = spec.backend else {
-      Issue.record("Desktop items must use the WindowManager setting")
+    guard case .desktopIcons = spec.backend else {
+      Issue.record("Desktop items must read both Finder and WindowManager")
       return
     }
+    let on = DesktopIcons.writeCommand(on: true)
+    let off = DesktopIcons.writeCommand(on: false)
     for command in [on, off] {
       #expect(command.contains("com.apple.finder CreateDesktop -bool true"))
     }
     #expect(on.contains("StandardHideDesktopIcons -bool false"))
     #expect(off.contains("StandardHideDesktopIcons -bool true"))
-    #expect(parse?(ShellResult(status: 0, out: "0")) == true)
-    #expect(parse?(ShellResult(status: 0, out: "1")) == false)
   }
 
   @Test

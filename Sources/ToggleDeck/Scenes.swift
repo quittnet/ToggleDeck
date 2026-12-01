@@ -143,11 +143,16 @@ final class SceneStore: ObservableObject {
 
   // MARK: Applying
 
-  private static func confirmedPosition(_ id: String, engine: ToggleEngine) -> Bool? {
+  private static func availableState(_ id: String, engine: ToggleEngine) -> ToggleState? {
     let state = engine.state(id)
-    guard Catalog.byID[id] != nil, state.supported, !state.stale, !state.busy,
-      !state.positionUnconfirmed
-    else { return nil }
+    guard Catalog.byID[id] != nil, state.supported, !state.stale, !state.busy else { return nil }
+    return state
+  }
+
+  private static func confirmedPosition(_ id: String, engine: ToggleEngine) -> Bool? {
+    guard let state = availableState(id, engine: engine), !state.positionUnconfirmed else {
+      return nil
+    }
     return state.isOn
   }
 
@@ -174,11 +179,12 @@ final class SceneStore: ObservableObject {
     }
   }
 
-  /// Switches available to write whose confirmed position differs from the scene's.
+  /// A partial write can need repair even when the visible switch already matches the scene.
   static func pendingChanges(_ scene: DeckScene, engine: ToggleEngine) -> [SceneTarget] {
     scene.targets.filter { target in
-      guard let on = confirmedPosition(target.id, engine: engine) else { return false }
-      return on != target.on
+      guard let state = availableState(target.id, engine: engine) else { return false }
+      if state.positionUnconfirmed { return !state.canConfirmWrite }
+      return state.isOn != target.on
     }
   }
 

@@ -192,6 +192,8 @@ enum Backend: Sendable {
   case defaults(DefaultsBacking)
   /// Several keys written together; the first one is the source of truth for reads.
   case multiDefaults([DefaultsBacking])
+  /// Finder's desktop must stay enabled while WindowManager controls icon visibility.
+  case desktopIcons
   /// Arbitrary commands. `read` is parsed by `parse`; default parse is "1/true/on/yes/enabled".
   case shell(
     read: String, on: String, off: String, parse: (@Sendable (ShellResult) -> Bool?)? = nil)
@@ -242,6 +244,8 @@ struct ToggleState: Sendable {
   var error: String?
   /// True until the first successful read.
   var stale: Bool = true
-  /// True when the displayed position came from the cache after an unconfirmed write.
+  /// A position can be observable while the preference values a write promises are absent.
+  var canConfirmWrite: Bool = true
+  /// A recent write could not confirm the displayed position or a required companion setting.
   var positionUnconfirmed: Bool = false
 }

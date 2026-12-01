@@ -165,7 +165,10 @@ final class ToggleEngine: ObservableObject {
   // MARK: - Reading
 
   /// Reads one spec off the main actor. Pure with respect to app state.
-  nonisolated static func read(_ spec: ToggleSpec, verifyingWrite: Bool = false) -> ToggleState {
+  nonisolated static func read(
+    _ spec: ToggleSpec, verifyingWrite: Bool = false,
+    runShell: (String) -> ShellResult = { Shell.run($0, timeout: 5) }
+  ) -> ToggleState {
     var st = ToggleState()
     st.stale = false
 
@@ -186,9 +189,11 @@ final class ToggleEngine: ObservableObject {
         st.supported = false
       }
 
+    case .desktopIcons:
+      return DesktopIcons.read(using: runShell)
+
     case .shell(let readCmd, _, _, _):
-      return shellState(
-        spec, result: Shell.run(readCmd, timeout: 5), verifyingWrite: verifyingWrite)
+      return shellState(spec, result: runShell(readCmd), verifyingWrite: verifyingWrite)
 
     case .bridge(let bridge):
       // Read first, then ask about support: the Bluetooth bridge answers
@@ -245,7 +250,7 @@ final class ToggleEngine: ObservableObject {
     switch spec.backend {
     case .defaults, .multiDefaults: return true
     case .bridge: return false
-    case .shell: return false
+    case .shell, .desktopIcons: return false
     }
   }
 
@@ -333,7 +338,8 @@ final class ToggleEngine: ObservableObject {
     guard revision == revisions[id], !state(id).busy else { return false }
     var next = value
     let clearError = clearErrorAfterRevision[id].map { revision > $0 } ?? false
-    let matched = value.supported && !value.stale && requested[id] == value.isOn
+    let matched =
+      value.supported && !value.stale && value.canConfirmWrite && requested[id] == value.isOn
     if clearError || matched {
       clearErrorAfterRevision[id] = nil
       next.error = nil
@@ -341,6 +347,7 @@ final class ToggleEngine: ObservableObject {
       if bannerSource == .control(id) { banner = nil }
     } else {
       next.error = state(id).error
+      if next.error != nil, !value.canConfirmWrite { next.positionUnconfirmed = true }
     }
     states[id] = next
     return true
@@ -460,6 +467,7 @@ final class ToggleEngine: ObservableObject {
         s.isOn = previous
         s.positionUnconfirmed = true
       }
+      if !verified.canConfirmWrite { s.positionUnconfirmed = true }
       if showErrorBanner { showBanner("\(spec.title): \(error)", source: .control(id)) }
     }
     revisions[id, default: 0] += 1
@@ -495,7 +503,7 @@ final class ToggleEngine: ObservableObject {
   nonisolated static func verificationError(
     _ spec: ToggleSpec, requested: Bool, actual: ToggleState
   ) -> String? {
-    guard actual.supported, !actual.stale else {
+    guard actual.supported, !actual.stale, actual.canConfirmWrite else {
       return "Could not confirm the change. Refresh the control or check System Settings."
     }
     return actual.isOn == requested ? nil : rejectionReason(spec)
@@ -517,6 +525,9 @@ final class ToggleEngine: ObservableObject {
     case .multiDefaults(let backings):
       let cmd = backings.map { Prefs.writeCommand($0, on: on) }.joined(separator: " && ")
       return runWrite(cmd, spec: spec)
+
+    case .desktopIcons:
+      return runWrite(DesktopIcons.writeCommand(on: on), spec: spec)
 
     case .shell(_, let onCmd, let offCmd, _):
       return runWrite(on ? onCmd : offCmd, spec: spec)
