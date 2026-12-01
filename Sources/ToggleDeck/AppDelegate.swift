@@ -376,6 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// opened Customize on whatever pane was last open, such as Cursor.
   private func showSettings(section: SettingsSection) {
     closePopover()
+    AppSettings.shared.refreshLaunchAtLogin()
     settingsRouter.request(section)
 
     if let window = settingsWindow {

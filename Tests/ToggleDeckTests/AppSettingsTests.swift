@@ -147,6 +147,42 @@ struct LoginItemTests {
 
   @MainActor
   @Test
+  func testSettingsRefreshMirrorsExternalAgentChangesWithoutWriting() throws {
+    try withLocation { location in
+      let suite = "com.user.toggledeck.tests.\(UUID().uuidString)"
+      let store = try #require(UserDefaults(suiteName: suite))
+      defer { store.removePersistentDomain(forName: suite) }
+      let settings = AppSettings(store: store, loginItemLocation: location)
+      #expect(!settings.launchAtLogin)
+
+      try LoginItem.set(true, at: location)
+      var plist = try readPlist(location)
+      plist["Comment"] = "Preserve external edits"
+      let externalData = try PropertyListSerialization.data(
+        fromPropertyList: plist, format: .binary, options: 0)
+      try externalData.write(to: location.plistURL)
+      settings.refreshLaunchAtLogin()
+      #expect(settings.launchAtLogin)
+      #expect(try Data(contentsOf: location.plistURL) == externalData)
+
+      let malformed = Data("unrecognized agent".utf8)
+      try malformed.write(to: location.plistURL)
+      settings.refreshLaunchAtLogin()
+      #expect(!settings.launchAtLogin)
+      #expect(try Data(contentsOf: location.plistURL) == malformed)
+
+      try externalData.write(to: location.plistURL)
+      settings.refreshLaunchAtLogin()
+      #expect(settings.launchAtLogin)
+      try FileManager.default.removeItem(at: location.plistURL)
+      settings.refreshLaunchAtLogin()
+      #expect(!settings.launchAtLogin)
+      #expect(!FileManager.default.fileExists(atPath: location.plistURL.path))
+    }
+  }
+
+  @MainActor
+  @Test
   func testSettingsReportsWriteAndRemoveFailuresAndClearsFeedbackAfterRetry() throws {
     try withLocation { location in
       let suite = "com.user.toggledeck.tests.\(UUID().uuidString)"
@@ -162,6 +198,7 @@ struct LoginItemTests {
       try Data().write(to: location.directory)
       settings.launchAtLogin = true
       #expect(!settings.launchAtLogin)
+      settings.refreshLaunchAtLogin()
       #expect(settings.loginItemError?.contains("enable launch at login") == true)
       #expect(settings.loginItemError?.contains("LaunchAgents") == true)
 

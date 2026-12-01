@@ -8,9 +8,6 @@ final class AppSettings: ObservableObject {
 
   private let store: UserDefaults?
   private let loginItemLocation: LoginItem.Location?
-  /// Set while the observer is writing a read-back correction, so that write
-  /// does not re-enter the observer and rewrite the LaunchAgent a second time.
-  private var applyingLoginItem = false
 
   /// IDs shown in the menu bar dropdown, in display order.
   @Published var pinned: [String] { didSet { store?.set(pinned, forKey: "pinned") } }
@@ -30,27 +27,34 @@ final class AppSettings: ObservableObject {
   @Published var autoRefresh: Bool { didSet { store?.set(autoRefresh, forKey: "autoRefresh") } }
 
   @Published private(set) var loginItemError: String?
-  @Published var launchAtLogin: Bool {
-    didSet {
-      guard let loginItemLocation, !applyingLoginItem else { return }
-      let action = launchAtLogin ? "enable" : "disable"
+  @Published private var loginItemEnabled: Bool
+  var launchAtLogin: Bool {
+    get { loginItemEnabled }
+    set {
+      guard let loginItemLocation else {
+        loginItemEnabled = newValue
+        return
+      }
+      let action = newValue ? "enable" : "disable"
       let recovery = "Check write access to ~/Library/LaunchAgents and try again."
       do {
-        try LoginItem.set(launchAtLogin, at: loginItemLocation)
+        try LoginItem.set(newValue, at: loginItemLocation)
         loginItemError = nil
       } catch {
         loginItemError =
           "Couldn’t \(action) launch at login. \(error.localizedDescription) \(recovery)"
       }
-      let actual = LoginItem.isEnabled(at: loginItemLocation)
-      guard actual != launchAtLogin else { return }
-      if loginItemError == nil {
+      refreshLaunchAtLogin()
+      if loginItemEnabled != newValue && loginItemError == nil {
         loginItemError = "Couldn’t verify the launch-at-login change. \(recovery)"
       }
-      applyingLoginItem = true
-      launchAtLogin = actual
-      applyingLoginItem = false
     }
+  }
+
+  func refreshLaunchAtLogin() {
+    guard let loginItemLocation else { return }
+    let enabled = LoginItem.isEnabled(at: loginItemLocation)
+    if loginItemEnabled != enabled { loginItemEnabled = enabled }
   }
 
   init(
@@ -67,7 +71,7 @@ final class AppSettings: ObservableObject {
     showDescriptions = store?.object(forKey: "showDescriptions") as? Bool ?? false
     groupDropdown = store?.object(forKey: "groupDropdown") as? Bool ?? true
     autoRefresh = store?.object(forKey: "autoRefresh") as? Bool ?? true
-    launchAtLogin = self.loginItemLocation.map(LoginItem.isEnabled(at:)) ?? false
+    loginItemEnabled = self.loginItemLocation.map(LoginItem.isEnabled(at:)) ?? false
 
     store?.set(pinned, forKey: "pinned")
     store?.set(Self.currentPinnedSchemaVersion, forKey: Self.pinnedSchemaVersionKey)

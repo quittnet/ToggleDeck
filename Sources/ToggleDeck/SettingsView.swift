@@ -151,6 +151,7 @@ struct SettingsView: View {
           ProgressView().controlSize(.small).scaleEffect(0.6)
         }
         Button {
+          settings.refreshLaunchAtLogin()
           Task {
             await cursor.refresh()
             await pointer.refresh()
@@ -459,7 +460,7 @@ private struct GeneralPane: View {
       PaneSection(title: "Everyday Settings") {
         VStack(alignment: .leading, spacing: 8) {
           Text(
-            "All \(Catalog.all.count) toggles start in your menu, alongside cursor and sound controls. Search finds unpinned controls too. Right-click a toggle to pin it or open System Settings."
+            "Your menu starts with \(Catalog.defaultPinned.count) of \(Catalog.all.count) controls pinned, alongside cursor and sound controls. Search finds unpinned controls too. Right-click a toggle to pin it or open System Settings."
           )
           Text(
             "Keep Awake offers 15, 30, 60, or 120 minute sessions. Right-click its row to choose a duration."
@@ -472,6 +473,7 @@ private struct GeneralPane: View {
         .settingsRowPadding()
       }
     }
+    .onAppear { settings.refreshLaunchAtLogin() }
   }
 
   private func toggleRow(_ title: String, isOn: Binding<Bool>, caption: String? = nil)
