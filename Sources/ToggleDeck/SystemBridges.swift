@@ -123,58 +123,73 @@ final class Bridges: @unchecked Sendable {
   /// the read path; this costs ~150ms and neither.
   func bluetoothIsOn() -> Bool? {
     let r = Shell.run(
-      "/usr/sbin/system_profiler SPBluetoothDataType 2>/dev/null | /usr/bin/awk -F': *' '/State:/{print $2; exit}'",
+      "/usr/sbin/system_profiler SPBluetoothDataType 2>/dev/null | /usr/bin/awk '/^[[:space:]]*State:/{sub(/^[^:]*:/, \"\"); print; exit}'",
       timeout: 8)
-    if r.ok {
-      let s = r.out.lowercased()
-      if s.hasPrefix("on") {
-        setBluetoothProbe(true)
-        return true
-      }
-      if s.hasPrefix("off") {
-        setBluetoothProbe(true)
-        return false
+    let state = Self.bluetoothState(profiler: r) {
+      blueutilPath.map { Shell.run("\(Shell.quote($0)) -p", timeout: 4) }
+    }
+    setBluetoothProbe(state != nil)
+    return state
+  }
+
+  static func bluetoothState(profiler: ShellResult, blueutil: () -> ShellResult?) -> Bool? {
+    func parse(_ result: ShellResult?, on: String, off: String) -> Bool? {
+      guard let result, result.ok else { return nil }
+      switch result.out.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+      case on: return true
+      case off: return false
+      default: return nil
       }
     }
-    if let bu = blueutilPath {
-      let b = Shell.run("\(Shell.quote(bu)) -p", timeout: 4)
-      if b.ok {
-        setBluetoothProbe(true)
-        return b.out.hasPrefix("1")
-      }
-    }
-    setBluetoothProbe(false)
-    return nil
+    return parse(profiler, on: "on", off: "off") ?? parse(blueutil(), on: "1", off: "0")
   }
 
   /// Returns nil on success, or a human-readable reason on failure.
   func setBluetooth(_ on: Bool) -> String? {
-    if let r = helper("--bt-set \(on ? 1 : 0)"), r.ok,
-      Self.waitForBluetooth(on, read: { self.bluetoothIsOn() })
-    {
-      return nil
+    let power = on ? 1 : 0
+    return Self.changeBluetooth(
+      to: on, helper: helper("--bt-set \(power)"),
+      blueutil: { blueutilPath.map { Shell.run("\(Shell.quote($0)) -p \(power)", timeout: 6) } },
+      readAfterChange: { Self.waitForBluetooth(on, read: self.bluetoothIsOn) })
+  }
+
+  static func changeBluetooth(
+    to on: Bool, helper: ShellResult?, blueutil: () -> ShellResult?, readAfterChange: () -> Bool?
+  ) -> String? {
+    if helper?.ok == true, readAfterChange() == on { return nil }
+    let requested = on ? "On" : "Off"
+    guard let result = blueutil() else {
+      return
+        "Could not confirm Bluetooth turned \(requested). Use System Settings or install the optional fallback with 'brew install blueutil'."
     }
-    if let bu = blueutilPath {
-      let r = Shell.run("\(Shell.quote(bu)) -p \(on ? 1 : 0)", timeout: 6)
-      if r.ok, Self.waitForBluetooth(on, read: { self.bluetoothIsOn() }) { return nil }
+    guard result.ok else {
+      return "blueutil could not turn Bluetooth \(requested). Check Bluetooth in System Settings."
     }
+    guard let actual = readAfterChange() else {
+      return
+        "Could not read the Bluetooth state after trying blueutil. Check Bluetooth in System Settings."
+    }
+    if actual == on { return nil }
     return
-      "macOS blocked the Bluetooth change. Run 'brew install blueutil' for a fallback that does not depend on private APIs."
+      "Bluetooth still reads \(actual ? "On" : "Off") after trying blueutil. Check Bluetooth in System Settings."
   }
 
   /// The radio can take a few seconds to settle after an accepted change. One
   /// check 300ms later reported failure for a change that then landed, so poll
-  /// for about 3s (each read itself costs ~150ms). A nil read is not-yet.
+  /// for about 3s (each read itself costs ~150ms). Return the last reading so
+  /// feedback can distinguish an opposite state from an unavailable read.
   static func waitForBluetooth(
     _ on: Bool, attempts: Int = 8,
     read: () -> Bool?,
     sleep: (UInt32) -> Void = { _ = usleep($0) }
-  ) -> Bool {
+  ) -> Bool? {
+    var lastReading: Bool?
     for _ in 0..<attempts {
       sleep(300_000)
-      if read() == on { return true }
+      lastReading = read()
+      if lastReading == on { break }
     }
-    return false
+    return lastReading
   }
 
   // MARK: Night Shift
