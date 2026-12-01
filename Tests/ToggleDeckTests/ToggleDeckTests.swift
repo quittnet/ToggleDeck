@@ -273,12 +273,12 @@ struct ToggleDeckTests {
   func testKeepAwakeEnableIsIdempotentAndDisableReleasesBothAssertions() {
     let driver = FakePowerDriver()
     let controller = KeepAwakeController(driver: driver)
-    #expect(!(controller.isOn))
+    #expect(!(controller.state.isOn))
     #expect(controller.set(true) == nil)
     #expect(controller.set(true) == nil)
     #expect(driver.active.count == 2)
     #expect(controller.set(false) == nil)
-    #expect(!(controller.isOn))
+    #expect(!(controller.state.isOn))
     #expect(driver.active.isEmpty)
   }
 
@@ -287,7 +287,7 @@ struct ToggleDeckTests {
     let driver = FakePowerDriver(failSecondCreate: true)
     let controller = KeepAwakeController(driver: driver)
     #expect(controller.set(true) != nil)
-    #expect(!(controller.isOn))
+    #expect(!(controller.state.isOn))
     #expect(driver.active.isEmpty)
   }
 
@@ -310,10 +310,12 @@ struct ToggleDeckTests {
     #expect(controller.set(true) == nil)
     driver.failedReleaseIDs = [1, 2]
     #expect(controller.set(false) != nil)
-    #expect(controller.isOn)
+    #expect(controller.state.isOn)
+    #expect(controller.state.canConfirmWrite && !controller.state.positionUnconfirmed)
     driver.failedReleaseIDs = []
     #expect(controller.set(false) == nil)
-    #expect(!(controller.isOn))
+    #expect(!(controller.state.isOn))
+    #expect(controller.state.canConfirmWrite && !controller.state.positionUnconfirmed)
   }
 
   @MainActor
@@ -324,7 +326,7 @@ struct ToggleDeckTests {
     let controller = KeepAwakeController(driver: driver)
     let (timer, expiry) = AsyncStream<Void>.makeStream()
     let engine = ToggleEngine(
-      reader: { _, _ in ToggleState(isOn: controller.isOn, stale: false) },
+      reader: { _, _ in controller.state },
       writer: { _, on in controller.set(on) }, verificationDelay: 0,
       sleepForAwakeDuration: { duration in
         #expect(duration == .seconds(900))
@@ -344,7 +346,7 @@ struct ToggleDeckTests {
     #expect(engine.keepAwakeUntil == nil)
     #expect(engine.state("keepAwake").isOn)
     #expect(engine.state("keepAwake").error?.contains("Try Stop again") == true)
-    #expect(!engine.state("keepAwake").positionUnconfirmed)
+    #expect(engine.state("keepAwake").positionUnconfirmed)
     #expect(driver.active == [2])
 
     driver.failedReleaseIDs = []
@@ -362,14 +364,14 @@ struct ToggleDeckTests {
     driver.failedReleaseIDs = [1]
     let controller = KeepAwakeController(driver: driver)
     let engine = ToggleEngine(
-      reader: { _, _ in ToggleState(isOn: controller.isOn, stale: false) },
+      reader: { _, _ in controller.state },
       writer: { _, on in controller.set(on) }, verificationDelay: 0)
     await engine.refresh("keepAwake")
     await engine.keepAwake(for: 900)
     #expect(driver.active == [1])
     #expect(engine.state("keepAwake").isOn)
     #expect(engine.state("keepAwake").error?.contains("partially active") == true)
-    #expect(!engine.state("keepAwake").positionUnconfirmed)
+    #expect(engine.state("keepAwake").positionUnconfirmed)
     #expect(engine.keepAwakeUntil == nil)
     await engine.refresh("keepAwake", clearError: false)
     #expect(engine.state("keepAwake").error != nil)
@@ -388,6 +390,56 @@ struct ToggleDeckTests {
     #expect(controller?.set(true) == nil)
     controller = nil
     #expect(driver.active.isEmpty)
+  }
+
+  @MainActor
+  @Test(arguments: [true, false])
+  func testKeepAwakeSceneCannotConfirmOneAssertion(failedEnable: Bool) async {
+    let id = "keepAwake"
+    let driver = FakePowerDriver(failSecondCreate: failedEnable)
+    let bridges = Bridges(keepAwake: KeepAwakeController(driver: driver))
+    let engine = ToggleEngine(
+      reader: { _, _ in bridges.read(.caffeinate) },
+      writer: { _, on in bridges.write(.caffeinate, on: on) }, verificationDelay: 0)
+    let on = DeckScene(name: "Awake", targets: [SceneTarget(id: id, on: true)])
+    let off = DeckScene(name: "Sleep", targets: [SceneTarget(id: id, on: false)])
+    let scenes = SceneStore.preview([on, off])
+    let applied = failedEnable ? on : off
+    if !failedEnable { await scenes.apply(on, engine: engine) }
+    driver.failedReleaseIDs = [failedEnable ? 1 : 2]
+
+    await scenes.apply(applied, engine: engine)
+    #expect(driver.active.count == 1)
+    #expect(engine.state(id).isOn && !engine.state(id).busy)
+    #expect(!SceneStore.isActive(on, engine: engine))
+    #expect(!SceneStore.isActive(off, engine: engine))
+    #expect(engine.banner?.contains("not confirmed (Keep Awake)") == true)
+
+    await engine.refresh(id, clearError: false)
+    #expect(!SceneStore.isActive(on, engine: engine))
+    #expect(engine.state(id).error != nil)
+    await engine.refresh(id)
+    #expect(SceneStore.pendingChanges(on, engine: engine) == on.targets)
+    #expect(SceneStore.pendingChanges(off, engine: engine) == off.targets)
+    await scenes.capture(off.id, engine: engine)
+    #expect(scenes.scenes[1].targets == off.targets)
+    #expect(engine.banner?.contains("Could not read Keep Awake") == true)
+
+    await scenes.apply(on, engine: engine)
+    #expect(driver.active.count == 1)
+    #expect(!SceneStore.isActive(on, engine: engine))
+    #expect(engine.banner?.contains("not confirmed (Keep Awake)") == true)
+
+    driver.failedReleaseIDs = []
+    await scenes.apply(off, engine: engine)
+    #expect(driver.active.isEmpty)
+    #expect(SceneStore.isActive(off, engine: engine))
+    await scenes.apply(on, engine: engine)
+    #expect(driver.active.count == 2)
+    #expect(SceneStore.isActive(on, engine: engine))
+    #expect(engine.banner == nil)
+    await scenes.capture(off.id, engine: engine)
+    #expect(scenes.scenes[1].targets == on.targets)
   }
 }
 

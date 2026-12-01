@@ -38,9 +38,20 @@ enum Prefs {
     }
   }
 
-  /// Absent override keys resolve to OFF, including after a verified deletion.
-  static func readBool(_ b: DefaultsBacking, verifyingWrite: Bool = false) -> Bool? {
-    b.value.isOn(read(b), verifyingWrite: verifyingWrite)
+  /// The primary key controls the display. A write is confirmed only when each
+  /// backing contains the value (or deletion) promised for that position.
+  static func state(_ backings: [DefaultsBacking], systemDefault: Bool) -> ToggleState {
+    guard let primary = backings.first else {
+      return ToggleState(supported: false, stale: false, canConfirmWrite: false)
+    }
+    let raw = read(primary)
+    let isOn = primary.value.isOn(raw) ?? systemDefault
+    let confirmed =
+      primary.value.isOn(raw, verifyingWrite: true) == isOn
+      && backings.dropFirst().allSatisfy { backing in
+        backing.value.isOn(read(backing), verifyingWrite: true) == isOn
+      }
+    return ToggleState(isOn: isOn, stale: false, canConfirmWrite: confirmed)
   }
 
   // MARK: Writing

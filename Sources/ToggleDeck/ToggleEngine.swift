@@ -169,25 +169,12 @@ final class ToggleEngine: ObservableObject {
     _ spec: ToggleSpec, verifyingWrite: Bool = false,
     runShell: (String) -> ShellResult = { Shell.run($0, timeout: 5) }
   ) -> ToggleState {
-    var st = ToggleState()
-    st.stale = false
-
     switch spec.backend {
     case .defaults(let b):
-      let value = Prefs.readBool(b, verifyingWrite: verifyingWrite)
-      st.isOn = value ?? spec.systemDefault
-      if verifyingWrite && value == nil { st.supported = false }
+      return Prefs.state([b], systemDefault: spec.systemDefault)
 
     case .multiDefaults(let backings):
-      guard !backings.isEmpty else {
-        st.supported = false
-        return st
-      }
-      let values = backings.map { Prefs.readBool($0, verifyingWrite: verifyingWrite) }
-      st.isOn = values[0] ?? spec.systemDefault
-      if verifyingWrite && values.contains(where: { $0 == nil || $0 != st.isOn }) {
-        st.supported = false
-      }
+      return Prefs.state(backings, systemDefault: spec.systemDefault)
 
     case .desktopIcons:
       return DesktopIcons.read(using: runShell)
@@ -196,17 +183,8 @@ final class ToggleEngine: ObservableObject {
       return shellState(spec, result: runShell(readCmd), verifyingWrite: verifyingWrite)
 
     case .bridge(let bridge):
-      // Read first, then ask about support: the Bluetooth bridge answers
-      // both from a single subprocess, and asking the other way round
-      // would spawn it twice.
-      let bridges = Bridges.shared
-      if let v = bridges.read(bridge), bridges.supported(bridge) {
-        st.isOn = v
-      } else {
-        st.supported = false
-      }
+      return Bridges.shared.read(bridge)
     }
-    return st
   }
 
   /// Turns a shell-backed spec's read output into a state. Kept apart from
@@ -433,14 +411,13 @@ final class ToggleEngine: ObservableObject {
       s.error = failure
       s.positionUnconfirmed = true
       if id == "keepAwake" {
-        // A failed rollback can leave one assertion active after an enable from Off.
+        // A failed enable or Stop can leave only one of the two assertions active.
         let actual = await reader?(spec, true) ?? Self.read(spec, verifyingWrite: true)
         if actual.supported, !actual.stale {
           s.isOn = actual.isOn
-          s.positionUnconfirmed = false
+          s.canConfirmWrite = actual.canConfirmWrite
+          s.positionUnconfirmed = actual.positionUnconfirmed
         }
-        // An active assertion alone cannot confirm that both were acquired.
-        if on { requested[id] = nil }
       }
       revisions[id, default: 0] += 1
       states[id] = s

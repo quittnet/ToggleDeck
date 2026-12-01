@@ -99,12 +99,16 @@ enum PrefValue: Sendable {
     }
     switch self {
     case .boolean:
-      return Self.asBool(raw)
+      return Self.asBool(raw, verifyingWrite: verifyingWrite)
     case .invertedBoolean:
-      guard let b = Self.asBool(raw) else { return nil }
+      guard let b = Self.asBool(raw, verifyingWrite: verifyingWrite) else { return nil }
       return !b
-    case .intMap(let on, _):
+    case .intMap(let on, let off):
       guard let i = Self.asInt(raw) else { return nil }
+      if verifyingWrite {
+        guard i == on || i == off else { return nil }
+        if let n = raw as? NSNumber, n != NSNumber(value: i) { return nil }
+      }
       return i == on
     case .intSet(let onValues, _, _):
       guard let i = Self.asInt(raw) else { return nil }
@@ -146,9 +150,11 @@ enum PrefValue: Sendable {
     }
   }
 
-  private static func asBool(_ raw: Any) -> Bool? {
-    if let b = raw as? Bool { return b }
-    if let n = raw as? NSNumber { return n.boolValue }
+  private static func asBool(_ raw: Any, verifyingWrite: Bool) -> Bool? {
+    if let n = raw as? NSNumber {
+      if verifyingWrite, n != 0 && n != 1 { return nil }
+      return n.boolValue
+    }
     if let s = raw as? String {
       switch s.lowercased() {
       case "1", "true", "yes", "on": return true

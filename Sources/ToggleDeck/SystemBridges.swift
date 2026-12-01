@@ -29,7 +29,7 @@ import Foundation
 /// Toggles that need a real API or a managed child process rather than a
 /// preference write.
 final class Bridges: @unchecked Sendable {
-  static let shared = Bridges()
+  static let shared = Bridges(keepAwake: KeepAwakeController())
 
   /// Guards every mutable field below. Bridges is a process-wide singleton
   /// reached from the main actor (cheap reads), from TaskGroup children
@@ -37,7 +37,8 @@ final class Bridges: @unchecked Sendable {
   /// the 20-second auto-refresh alone can land mid-write.
   private let lock = NSRecursiveLock()
 
-  private init() {
+  init(keepAwake: KeepAwakeController) {
+    self.keepAwake = keepAwake
     // Force the dlopen-backed clients now. As `lazy var`s they are not
     // atomic, so a first touch racing between a main-actor read and a
     // detached write could initialise twice or observe a torn pointer.
@@ -370,15 +371,13 @@ final class Bridges: @unchecked Sendable {
 
   // MARK: Keep Awake
 
-  private let keepAwake = KeepAwakeController()
+  private let keepAwake: KeepAwakeController
 
-  func caffeinateIsOn() -> Bool { keepAwake.isOn }
-  func setCaffeinate(_ on: Bool) -> String? { keepAwake.set(on) }
   func shutdown() { _ = keepAwake.set(false) }
 
   // MARK: Dispatch
 
-  func supported(_ bridge: Bridge) -> Bool {
+  private func supported(_ bridge: Bridge) -> Bool {
     switch bridge {
     case .hookSounds: return true  // read() already checked the registration.
     case .bluetooth: return bluetoothSupported()
@@ -391,17 +390,21 @@ final class Bridges: @unchecked Sendable {
     }
   }
 
-  func read(_ bridge: Bridge) -> Bool? {
+  func read(_ bridge: Bridge) -> ToggleState {
+    let value: Bool?
     switch bridge {
-    case .hookSounds: return HookSounds.current.read()
-    case .bluetooth: return bluetoothIsOn()
-    case .nightShift: return nightShiftIsOn()
-    case .trueTone: return trueToneIsOn()
-    case .caffeinate: return caffeinateIsOn()
-    case .darkMode: return darkModeIsOn()
-    case .reduceMotion: return AccessibilitySystemSettings.read(.reduceMotion)
-    case .reduceTransparency: return AccessibilitySystemSettings.read(.reduceTransparency)
+    case .hookSounds: value = HookSounds.current.read()
+    case .bluetooth: value = bluetoothIsOn()
+    case .nightShift: value = nightShiftIsOn()
+    case .trueTone: value = trueToneIsOn()
+    case .caffeinate: return keepAwake.state
+    case .darkMode: value = darkModeIsOn()
+    case .reduceMotion: value = AccessibilitySystemSettings.read(.reduceMotion)
+    case .reduceTransparency: value = AccessibilitySystemSettings.read(.reduceTransparency)
     }
+    // Read before checking support so Bluetooth can reuse the same subprocess result.
+    guard let value, supported(bridge) else { return ToggleState(supported: false, stale: false) }
+    return ToggleState(isOn: value, stale: false)
   }
 
   func write(_ bridge: Bridge, on: Bool) -> String? {
@@ -410,7 +413,7 @@ final class Bridges: @unchecked Sendable {
     case .bluetooth: return setBluetooth(on)
     case .nightShift: return setNightShift(on)
     case .trueTone: return setTrueTone(on)
-    case .caffeinate: return setCaffeinate(on)
+    case .caffeinate: return keepAwake.set(on)
     case .darkMode: return setDarkMode(on)
     case .reduceMotion: return AccessibilitySystemSettings.write(.reduceMotion, enabled: on)
     case .reduceTransparency:
