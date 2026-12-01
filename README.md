@@ -1,6 +1,6 @@
 # ToggleDeck 2.12.0
 
-A menu bar app with 23 everyday Mac switches, three optional controls (two for Hammerspoon users, one for the codex-spinner sound hook), cursor controls, and a Sound dropdown. All switches are pinned by default; Customize lets you remove and reorder them. Search also finds cursor, pointer, fill, outline, color presets, pointer size, audio outputs, and saved combination names.
+A menu bar app with 23 everyday Mac switches, three optional controls (two for Hammerspoon users, one for the codex-spinner sound hook), cursor controls, and a Sound dropdown. The 23 everyday switches start pinned. Customize lets you add the optional controls, remove switches, and reorder them. Search also finds cursor, pointer, fill, outline, color presets, pointer size, audio outputs, and saved combination names.
 
 ## Switches and Apps tabs
 
@@ -15,7 +15,7 @@ The Apps tab replaces the separate AppManager menu bar app.
 | Category | Controls |
 |---|---|
 | Display | Dark Mode, Night Shift, True Tone, Reduce Motion, Reduce Transparency, Square Window Corners; cursor colors, pointer size, shake to find |
-| Sound & Connections | Wi-Fi, Bluetooth, Mute Sound; audio output and volume |
+| Sound & Connections | Wi-Fi, Bluetooth, Mute Sound, Mute Hook Sounds (optional); audio output and volume |
 | Power | Low Power Mode, Keep Awake |
 | Dock & Desktop | Auto-Hide Dock, Dock Needs Command (optional), Show Recent Applications, Stage Manager, Show Icons on Desktop, Auto-Hide Menu Bar |
 | Finder | Show Hidden Files, Show All File Extensions, Show Path Bar |
@@ -28,7 +28,7 @@ The earlier broad catalog was reduced to everyday controls, removing developer t
 
 Click the menu bar icon to open or close the menu. Right-click for Customize, Refresh, and Quit. Search finds a retained control even when it is not pinned. The menu uses two balanced columns for the available controls, keeps each category together, and adapts its column count and scrolling to the display. Search results shrink to a single column. Entire rows are clickable, with visible hover and keyboard focus. Command-F focuses search, Command-R refreshes, and Escape clears search or closes the menu. Arrow keys move between controls; Space activates the focused control.
 
-The default menu contains every retained control, in category order. Reset to Defaults restores all 23. The optional controls are not part of the default menu; pin them in Customize. Dock Needs Command and Copy Screenshots to Clipboard need Hammerspoon. Mute Hook Sounds silences the Claude Code and Codex hook sounds in every session while banners still appear, and is available only when your Claude Code or Codex hook settings run the codex-spinner sound hook. Custom arrangements retain their order across launches. Retired IDs and duplicate pins are removed without changing system settings.
+The default menu contains the 23 everyday controls in category order. Reset to Defaults restores that selection. The optional controls are not part of the default menu; pin them in Customize. Dock Needs Command and Copy Screenshots to Clipboard need Hammerspoon. Mute Hook Sounds silences the Claude Code and Codex hook sounds in every session while banners still appear, and is available only when your Claude Code or Codex hook settings run the codex-spinner sound hook. Custom arrangements retain their order across launches. Retired IDs and duplicate pins are removed without changing system settings.
 
 The menu bar glyph and the app icon are a gauge dial drawn in code (`DialGlyph.swift`), so both share one shape and stay sharp at every size. The installer redraws `AppIcon.icns` when that code changes; `--regen-icon` forces it. `--render` also writes the icon and a sheet of menu bar glyph sizes.
 
@@ -53,7 +53,7 @@ Open Cursor Color in the Display group to select Default, White, Red, Orange, Ye
 
 Save Combination keeps the exact fill and outline in ToggleDeck's saved list without changing the pointer. Save & Apply saves and applies the pair. Saved combinations remain after restarting and appear in the dropdown and settings pane. Re-saving a pair with a new name renames it without creating a duplicate. The current custom system colors are saved automatically, including combinations chosen in Pointer Settings. Saving combinations locally does not require Full Disk Access or administrator authorization.
 
-Cursor colors use guarded system functions also used by Accessibility settings. macOS protects these preferences: ToggleDeck needs Full Disk Access to save them. If a preset is rejected, the editor returns to the saved colors and the dropdown shows “Change not applied.” The app explains how to grant access and provides links to Full Disk Access and Pointer Settings. After granting access, quit and reopen ToggleDeck. Local builds are ad-hoc signed; a rebuild changes their code identity and can invalidate previous permission. If ToggleDeck is already enabled but writes fail after an update, remove it from Full Disk Access and add the current `~/Applications/ToggleDeck.app`, then restart it. Availability can change with macOS updates. Previews use isolated in-memory colors. The command line supports `--cursor-colors` for a JSON snapshot, `--cursor-colors blue` to apply a preset, and a snapshot as the argument to restore custom colors.
+Cursor colors use guarded system functions also used by Accessibility settings. macOS protects these preferences: ToggleDeck needs Full Disk Access to save them. If a preset is rejected, the editor keeps your draft and reports the failure. A refresh checks which colors macOS actually applied. The app explains how to grant access and provides links to Full Disk Access and Pointer Settings. After granting access, quit and reopen ToggleDeck. Local builds are ad-hoc signed; a rebuild changes their code identity and can invalidate previous permission. If ToggleDeck is already enabled but writes fail after an update, remove it from Full Disk Access and add the current `~/Applications/ToggleDeck.app`, then restart it. Availability can change with macOS updates. Previews use isolated in-memory colors. The command line supports `--cursor-colors` for a JSON snapshot, `--cursor-colors blue` to apply a preset, and a snapshot as the argument to restore custom colors.
 
 ## New controls in 2.6
 
@@ -125,7 +125,7 @@ bash check_toggle_deck.sh
 
 The check script runs formatting lint, script syntax checks, regression tests using Swift Testing, and a release build with warnings treated as errors. The package uses Swift 6 concurrency checking. The test suite uses Swift Testing and works with Command Line Tools installations that do not include XCTest.
 
-Use `--preview-dropdown` for a separate window with simulated control states. `--render-dropdown /path/to/preview` exports light, dark, search, empty, detailed, loading, unavailable, error, timed-session, ungrouped, and busy views without changing Mac settings. `--render /path/to/preview` captures the dropdown, each Settings pane, and the cursor and sound pickers from offscreen windows.
+Use `--preview-dropdown` for a separate window with simulated control states. `--render-dropdown /path/to/preview` exports light, dark, search, empty, detailed, loading, unavailable, error, timed-session, ungrouped, and busy views without changing Mac settings. `--render /path/to/preview` exports the dropdown, the Apps tab with sample apps, Settings panes, and the cursor and sound pickers.
 
 Previews and rendering use isolated in-memory controls and do not change Mac settings. Tests cover search normalization, filters, keyboard navigation, timer expiry and replacement, refresh/write races, rollback, menu order persistence, grouped and custom menu layout, isolated preview controls, catalog and menu migration, explicit command-line values, unavailable verification, shell output and deadline handling, concurrent commands, and Keep Awake assertion ownership, rollback, and cleanup. They do not change real macOS settings.
 
