@@ -100,7 +100,7 @@ A saved default menu adds this control on upgrade. Custom menu order and intenti
 
 ## Keep Awake
 
-Keep Awake holds native display and idle-system power assertions for the lifetime of ToggleDeck. Turning it off releases them; macOS also releases process-owned assertions when ToggleDeck exits or crashes. It does not override deliberate sleep or a closed laptop lid.
+Keep Awake holds native display and idle-system power assertions until the timer expires or you turn the switch off. macOS also releases process-owned assertions when ToggleDeck exits or crashes. If release fails, ToggleDeck shows the remaining active state and lets you retry Stop. It does not override deliberate sleep or a closed laptop lid.
 
 Keep Awake is controlled by the menu bar app only. Command-line reads and writes for it return an error instead of claiming to control another process's session.
 
