@@ -101,6 +101,7 @@ plutil -lint "$STAGED_APP/Contents/Info.plist"
 
 # Prepare the login agent beside its destination before touching the installed app.
 if [ "$WITH_LOGIN_ITEM" -eq 1 ]; then
+    validate_toggledeck_login_agent_destination "$PLIST"
     mkdir -p "${PLIST%/*}"
     LOGIN_DRAFT=$(mktemp "${PLIST%/*}/.toggledeck-login.XXXXXX")
     write_toggledeck_login_agent "$LOGIN_DRAFT" "$APP/Contents/MacOS/ToggleDeck"
@@ -111,7 +112,7 @@ publish_toggledeck_bundle "$STAGED_APP" "$APP" "$SCRIPT_DIR/.backups"
 
 if [ "$WITH_LOGIN_ITEM" -eq 1 ]; then
     echo "Registering login item..."
-    mv -f "$LOGIN_DRAFT" "$PLIST"
+    rename_toggledeck_item "$LOGIN_DRAFT" "$PLIST" replace
     LOGIN_DRAFT=""
     # launchd reads the plist at the next login, so writing it is the whole
     # registration. Loading it now would make launchd start a second copy

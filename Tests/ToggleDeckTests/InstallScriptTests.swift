@@ -48,8 +48,63 @@ struct InstallScriptTests {
   func testInstallerStartsTheAppOnceAndStillWritesTheLoginItem() throws {
     let lines = try commands()
     #expect(lines.filter { $0 == "open \"$APP\"" }.count == 1)
+    let preflight = try #require(
+      lines.firstIndex(of: #"validate_toggledeck_login_agent_destination "$PLIST""#))
+    let stop = try #require(lines.firstIndex(of: #"bash "$SCRIPT_DIR/stop_toggle_deck.sh""#))
+    #expect(preflight < stop)
+    #expect(lines[..<preflight].last == #"if [ "$WITH_LOGIN_ITEM" -eq 1 ]; then"#)
     #expect(lines.contains { $0.hasPrefix("write_toggledeck_login_agent ") })
-    #expect(lines.contains { $0 == "mv -f \"$LOGIN_DRAFT\" \"$PLIST\"" })
+    #expect(lines.contains(#"rename_toggledeck_item "$LOGIN_DRAFT" "$PLIST" replace"#))
+  }
+
+  @Test
+  func testLoginAgentPreflightRejectsDirectoryAndSymlinkWithoutChangingEither() throws {
+    try withFixture { directory in
+      let real = directory.appendingPathComponent("existing-directory")
+      let link = directory.appendingPathComponent("com.user.toggledeck.plist")
+      try FileManager.default.createDirectory(at: real, withIntermediateDirectories: false)
+      try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+      for destination in [real, link] {
+        let status = try runShell(
+          #"source ./install_support.sh; validate_toggledeck_login_agent_destination "$1""#,
+          [destination.path])
+        #expect(status == 1)
+      }
+      #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == real.path)
+      #expect(try FileManager.default.contentsOfDirectory(atPath: real.path).isEmpty)
+    }
+  }
+
+  @Test
+  func testLoginAgentRenamesOntoTheExactPath() throws {
+    try withFixture { directory in
+      let draft = directory.appendingPathComponent("draft")
+      let destination = directory.appendingPathComponent("agent.plist")
+      let publish = #"source ./install_support.sh; rename_toggledeck_item "$1" "$2" replace"#
+      let paths = [draft.path, destination.path]
+      for value in ["created", "replaced"] {
+        try Data(value.utf8).write(to: draft)
+        try #require(try runShell(publish, paths) == 0)
+        #expect(try String(contentsOf: destination, encoding: .utf8) == value)
+        #expect(!FileManager.default.fileExists(atPath: draft.path))
+      }
+      // The destination can become a directory after the installer checks it.
+      let collision = directory.appendingPathComponent("collision")
+      try FileManager.default.createDirectory(at: collision, withIntermediateDirectories: false)
+      try Data("staged".utf8).write(to: draft)
+      #expect(try runShell(publish, [draft.path, collision.path]) != 0)
+      #expect(try FileManager.default.contentsOfDirectory(atPath: collision.path).isEmpty)
+      #expect(try String(contentsOf: draft, encoding: .utf8) == "staged")
+      #expect(try runShell(publish, [draft.path + "-missing", destination.path]) != 0)
+      #expect(try String(contentsOf: destination, encoding: .utf8) == "replaced")
+
+      // A late symlink can be replaced, but its target must never receive the draft.
+      let link = directory.appendingPathComponent("late-link")
+      try FileManager.default.createSymbolicLink(at: link, withDestinationURL: collision)
+      try #require(try runShell(publish, [draft.path, link.path]) == 0)
+      #expect(try String(contentsOf: link, encoding: .utf8) == "staged")
+      #expect(try FileManager.default.contentsOfDirectory(atPath: collision.path).isEmpty)
+    }
   }
 
   @Test
@@ -114,7 +169,7 @@ struct InstallScriptTests {
       let interrupted = try runShell(
         """
         source ./install_support.sh
-        rename_toggledeck_bundle() { exit 130; }
+        rename_toggledeck_item() { exit 130; }
         publish_toggledeck_bundle "$1" "$2" "$3"
         """, arguments)
       #expect(interrupted == 130)
