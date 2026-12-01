@@ -14,6 +14,60 @@ enum IconGenerator {
   }
 
   static func run(output: String) -> Int32 {
+    do {
+      try export(to: URL(fileURLWithPath: output))
+      print("wrote \(output)")
+      return 0
+    } catch {
+      FileHandle.standardError.write(
+        Data("Could not export \(output): \(error.localizedDescription)\n".utf8))
+      return 1
+    }
+  }
+
+  static func export(
+    to output: URL, writeImages: @MainActor (URL) throws -> Void = writeImages(to:)
+  ) throws {
+    let fm = FileManager.default
+    // Keep the converted file on the destination volume for atomic publication.
+    let staging = output.deletingLastPathComponent()
+      .appendingPathComponent(".ToggleDeckIcon-\(UUID().uuidString)")
+    guard mkdir(staging.path, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    defer {
+      do {
+        try fm.removeItem(at: staging)
+      } catch {
+        FileHandle.standardError.write(
+          Data("Could not remove \(staging.path): \(error.localizedDescription)\n".utf8))
+      }
+    }
+
+    let iconset = staging.appendingPathComponent("AppIcon.iconset")
+    try fm.createDirectory(at: iconset, withIntermediateDirectories: false)
+    try writeImages(iconset)
+
+    let converted = staging.appendingPathComponent("AppIcon.icns")
+    let result = Shell.run(
+      "/usr/bin/iconutil -c icns \(Shell.quote(iconset.path)) -o \(Shell.quote(converted.path))",
+      timeout: 60)
+    guard result.ok else {
+      throw ConversionError(result: result)
+    }
+    guard rename(converted.path, output.path) == 0 else {
+      throw POSIXError(.init(rawValue: errno) ?? .EIO)
+    }
+  }
+
+  private struct ConversionError: LocalizedError {
+    let result: ShellResult
+
+    var errorDescription: String? {
+      let detail = result.err.isEmpty ? result.out : result.err
+      return "iconutil exited with status \(result.status)" + (detail.isEmpty ? "." : ": \(detail)")
+    }
+  }
+
+  static func writeImages(to iconset: URL) throws {
     let sizes: [(px: Int, name: String)] = [
       (16, "icon_16x16"), (32, "icon_16x16@2x"),
       (32, "icon_32x32"), (64, "icon_32x32@2x"),
@@ -22,36 +76,9 @@ enum IconGenerator {
       (512, "icon_512x512"), (1024, "icon_512x512@2x"),
     ]
 
-    let fm = FileManager.default
-    let iconset = URL(fileURLWithPath: NSTemporaryDirectory())
-      .appendingPathComponent("ToggleDeckIcon-\(getpid()).iconset")
-    try? fm.removeItem(at: iconset)
-    do {
-      try fm.createDirectory(at: iconset, withIntermediateDirectories: true)
-    } catch {
-      FileHandle.standardError.write(Data("could not create iconset dir\n".utf8))
-      return 1
-    }
-
     for (px, name) in sizes {
-      guard let data = png(size: px) else {
-        FileHandle.standardError.write(Data("render failed at \(px)px\n".utf8))
-        return 1
-      }
-      try? data.write(to: iconset.appendingPathComponent("\(name).png"))
+      try PNGExport.write(png(size: px), to: iconset.appendingPathComponent("\(name).png").path)
     }
-
-    let result = Shell.run(
-      "/usr/bin/iconutil -c icns \(Shell.quote(iconset.path)) -o \(Shell.quote(output))",
-      timeout: 60)
-    try? fm.removeItem(at: iconset)
-
-    if !result.ok {
-      FileHandle.standardError.write(Data("iconutil failed: \(result.out)\n".utf8))
-      return 1
-    }
-    print("wrote \(output)")
-    return 0
   }
 
   static func png(size: Int) -> Data? {
