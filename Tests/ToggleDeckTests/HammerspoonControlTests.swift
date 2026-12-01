@@ -15,11 +15,11 @@ struct HammerspoonControlTests {
 
   @Test
   func testControlsAreOptInAndNeverPartOfADefaultMenu() {
-    for id in Self.ids {
+    for (id, module) in zip(Self.ids, Self.modules) {
       let spec = spec(id)
       #expect(spec.optIn)
       #expect(spec.unsupportedIfUnreadable)
-      #expect(spec.unavailableNote == Hammerspoon.unavailableNote)
+      #expect(spec.unavailableNote?.contains(module.name) == true)
       for defaults in [
         Catalog.defaultPinned, Catalog.version26DefaultPinned, Catalog.versionTwoDefaultPinned,
       ] {
@@ -34,9 +34,13 @@ struct HammerspoonControlTests {
 
   @Test
   func testDetailsNameTheBehaviourAndTheDependency() {
+    let autoHide = spec("dockAutohide")
+    #expect(autoHide.detail.contains("Dock Needs Command"))
+    #expect(autoHide.detail.contains("bottom"))
     let dock = spec("dockCommand")
     #expect(dock.detail.contains("Command"))
-    #expect(dock.detail.contains("bottom of the screen"))
+    #expect(dock.detail.contains("bottom edge"))
+    #expect(dock.detail.contains("Auto-Hide Dock"))
     let clipboard = spec("screenshotClipboard")
     #expect(clipboard.detail.contains("clipboard"))
     #expect(clipboard.detail.contains("keeps the file"))
@@ -182,6 +186,22 @@ struct HammerspoonControlTests {
   }
 
   // MARK: Presentation
+
+  @MainActor @Test
+  func testRowHelpUsesTheUnavailableReasonAndPreservesErrorPriority() {
+    func help(_ id: String, supported: Bool, error: String? = nil) -> String {
+      DropdownControlRow(
+        spec: spec(id), state: ToggleState(supported: supported, error: error, stale: false),
+        showDescriptions: false, isFocused: false, onToggle: {}
+      ).helpText
+    }
+    for (id, module) in zip(Self.ids, Self.modules) {
+      #expect(help(id, supported: false).contains(module.name))
+      #expect(help(id, supported: true) == spec(id).menuHelp)
+      #expect(help(id, supported: false, error: "Write failed") == "Write failed")
+    }
+    #expect(help("wifi", supported: false) == "Not available on this Mac.")
+  }
 
   @Test
   func testTilesAndWording() {

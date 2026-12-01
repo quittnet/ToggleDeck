@@ -160,4 +160,11 @@ struct LowPowerAuthorizationTests {
     #expect(spec.menuHelp.contains("Administrator access"))
     #expect(!spec.menuHelp.contains("Password required"))
   }
+
+  @Test
+  func lowPowerDescriptionIdentifiesTheDisplayedAndChangedPowerSources() throws {
+    let spec = try #require(Catalog.byID["lowPowerMode"])
+    #expect(spec.detail.contains("current power source"))
+    #expect(spec.detail.contains("both battery and power adapter"))
+  }
 }

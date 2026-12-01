@@ -27,6 +27,12 @@ struct DropdownControlRow: View {
     return spec.menuSubtitle(showDescriptions: showDescriptions)
   }
 
+  var helpText: String {
+    if let error = state.error { return error }
+    if !state.supported { return spec.unavailableNote ?? "Not available on this Mac." }
+    return spec.menuHelp
+  }
+
   var body: some View {
     Button(action: onToggle) {
       HStack(spacing: DeckStyle.rowSpacing) {
@@ -67,7 +73,7 @@ struct DropdownControlRow: View {
       return .handled
     }
     .disabled(disabled)
-    .help(state.error ?? (!state.supported ? "Not available on this Mac." : spec.menuHelp))
+    .help(helpText)
     .accessibilityLabel(spec.menuTitle)
     .accessibilityValue(
       state.stale

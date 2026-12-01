@@ -14,8 +14,6 @@ enum Hammerspoon {
     "\"$HOME/Applications/Hammerspoon.app/Contents/Frameworks/hs/hs\"",
   ]
 
-  static let unavailableNote = "Unavailable · needs Hammerspoon running"
-
   /// Shell command that runs `lua` in the running Hammerspoon. Exit 69 means
   /// no tool was found, or Hammerspoon is not running (the tool's own code),
   /// and reads as unavailable. The chunk sits inside single quotes, so it
@@ -35,6 +33,8 @@ enum Hammerspoon {
     /// Lua expression that is true while the script is running. It may use
     /// `Z.<field>`; a failure to evaluate it reads as "not loaded".
     let running: String
+
+    var unavailableNote: String { "Needs \(name) loaded in Hammerspoon and a working hs tool." }
 
     /// "true" or "false" while the script is loaded, "missing" otherwise.
     var read: String {

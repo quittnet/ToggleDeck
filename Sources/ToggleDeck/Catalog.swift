@@ -73,7 +73,7 @@ private func hm(
     id, title, detail, cat,
     read: Hammerspoon.command(module.read), on: Hammerspoon.command(module.on),
     off: Hammerspoon.command(module.off),
-    hardwareGated: true, optIn: true, unavailable: Hammerspoon.unavailableNote, kw: kw)
+    hardwareGated: true, optIn: true, unavailable: module.unavailableNote, kw: kw)
 }
 
 // MARK: - Output parsers for shell-backed toggles
@@ -229,11 +229,12 @@ enum Catalog {
   static let power: [ToggleSpec] = [
     sh(
       "lowPowerMode", "Low Power Mode",
-      "Uses less energy to extend battery life.", .power,
+      "Changes apply to both battery and power adapter. The switch shows Low Power Mode for the current power source.",
+      .power,
       read: pmsetRead("lowpowermode"), on: pmsetWrite("lowpowermode", 1),
       off: pmsetWrite("lowpowermode", 0),
       parse: Parse.pmsetOptional, req: [.admin], hardwareGated: true,
-      kw: ["battery", "lpm", "energy"]),
+      kw: ["battery", "lpm", "energy", "battery life"]),
 
     br(
       "keepAwake", "Keep Awake",
@@ -246,12 +247,13 @@ enum Catalog {
   static let desktop: [ToggleSpec] = [
     d(
       "dockAutohide", "Auto-Hide Dock",
-      "Slides the Dock away until the pointer reaches the edge.", .desktop,
+      "Hides the Dock until the pointer reaches its edge. If Dock Needs Command is on, hold Command to reveal a bottom Dock.",
+      .desktop,
       "com.apple.dock", "autohide", restart: [.dock], kw: ["hide", "dock"]),
 
     hm(
       "dockCommand", "Dock Needs Command",
-      "The Dock appears only while you hold Command with the pointer at the bottom of the screen. Needs the Hammerspoon command-dock script, and turns back on when Hammerspoon reloads.",
+      "Hold Command to move the pointer to the bottom edge of the screen. If Auto-Hide Dock is on, this reveals a Dock positioned there. The Hammerspoon command-dock script restarts when Hammerspoon reloads.",
       .desktop, Hammerspoon.commandDock,
       kw: ["hammerspoon", "command", "cmd", "bottom", "edge", "dock", "hover", "reveal"]),
 
