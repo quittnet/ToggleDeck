@@ -1,6 +1,14 @@
 # ToggleDeck 2.12.0
 
-A menu bar app with 23 everyday Mac switches, two optional controls for Hammerspoon users, cursor controls, and a Sound dropdown. All switches are pinned by default; Customize lets you remove and reorder them. Search also finds cursor, pointer, fill, outline, color presets, pointer size, audio outputs, and saved combination names.
+A menu bar app with 23 everyday Mac switches, three optional controls (two for Hammerspoon users, one for the codex-spinner sound hook), cursor controls, and a Sound dropdown. All switches are pinned by default; Customize lets you remove and reorder them. Search also finds cursor, pointer, fill, outline, color presets, pointer size, audio outputs, and saved combination names.
+
+## Switches and Apps tabs
+
+The dropdown has two tabs. **Switches** holds the controls below. **Apps** lists running apps with their memory use (the app plus the processes it started), sorted largest first. Command-1 and Command-2 switch tabs, and the dropdown reopens on the tab you used last at a constant width.
+
+In Apps, click to select, Command- or Shift-click to select several, and double-click or press Return to open an app. **Actions** offers Quit, Force Quit…, Force Quit & Restart…, and Quit All Except Selected; right-click a row for the same actions. Force actions ask first, and a normal Quit lets each app show its own save prompt. Memory is sampled every 5 seconds only while the Apps tab is open.
+
+The Apps tab replaces the separate AppManager menu bar app.
 
 ## Settings
 
@@ -20,9 +28,9 @@ The earlier broad catalog was reduced to everyday controls, removing developer t
 
 Click the menu bar icon to open or close the menu. Right-click for Customize, Refresh, and Quit. Search finds a retained control even when it is not pinned. The menu uses two balanced columns for the available controls, keeps each category together, and adapts its column count and scrolling to the display. Search results shrink to a single column. Entire rows are clickable, with visible hover and keyboard focus. Command-F focuses search, Command-R refreshes, and Escape clears search or closes the menu. Arrow keys move between controls; Space activates the focused control.
 
-The default menu contains every retained control, in category order. Reset to Defaults restores all 23. The two optional Hammerspoon controls, Dock Needs Command and Copy Screenshots to Clipboard, are not part of the default menu; pin them in Customize. Custom arrangements retain their order across launches. Retired IDs and duplicate pins are removed without changing system settings.
+The default menu contains every retained control, in category order. Reset to Defaults restores all 23. The optional controls are not part of the default menu; pin them in Customize. Dock Needs Command and Copy Screenshots to Clipboard need Hammerspoon. Mute Hook Sounds silences the Claude Code and Codex hook sounds in every session while banners still appear, and is available only when your Claude Code or Codex hook settings run the codex-spinner sound hook. Custom arrangements retain their order across launches. Retired IDs and duplicate pins are removed without changing system settings.
 
-The new app icon is packaged from `AppIcon.png`. The installer includes the source artwork and all macOS icon sizes. `--regen-icon` rebuilds the icon from that artwork.
+The menu bar glyph and the app icon are a gauge dial drawn in code (`DialGlyph.swift`), so both share one shape and stay sharp at every size. The installer redraws `AppIcon.icns` when that code changes; `--regen-icon` forces it. `--render` also writes the icon and a sheet of menu bar glyph sizes.
 
 ## Version 2.3 improvements
 

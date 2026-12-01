@@ -15,7 +15,7 @@ else
         if [ "$src" -nt "$BUNDLED" ]; then NEEDS_BUILD=1; break; fi
     done < <(
         find "$SCRIPT_DIR/Sources" -name '*.swift'
-        printf '%s\n' "$SCRIPT_DIR"/{Package.swift,AppIcon.png,AppIcon.icns,install.sh,install_support.sh}
+        printf '%s\n' "$SCRIPT_DIR"/{Package.swift,AppIcon.icns,install.sh,install_support.sh}
     )
 fi
 
@@ -27,4 +27,4 @@ else
 fi
 
 open "$APP"
-echo "ToggleDeck running. Click the switch icon in the menu bar."
+echo "ToggleDeck running. Click the dial icon in the menu bar."

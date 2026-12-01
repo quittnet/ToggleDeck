@@ -32,8 +32,11 @@ cd "$SCRIPT_DIR"
 MACOS_SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 swift build -c release -Xswiftc -warnings-as-errors -Xswiftc -Xclang-linker -Xswiftc "-isysroot$MACOS_SDK_PATH"
 
-# Package the source artwork when it changes, or when regeneration is requested.
-if [ ! -f "$SCRIPT_DIR/AppIcon.icns" ] || [ "$REGEN_ICON" -eq 1 ] || [ "$SCRIPT_DIR/AppIcon.png" -nt "$SCRIPT_DIR/AppIcon.icns" ]; then
+# The icon is drawn in code. Redraw it when that code changes, or on request.
+ICON_SOURCES=("$SCRIPT_DIR/Sources/ToggleDeck/DialGlyph.swift" "$SCRIPT_DIR/Sources/ToggleDeck/IconGenerator.swift")
+if [ ! -f "$SCRIPT_DIR/AppIcon.icns" ] || [ "$REGEN_ICON" -eq 1 ] \
+    || [ "${ICON_SOURCES[0]}" -nt "$SCRIPT_DIR/AppIcon.icns" ] \
+    || [ "${ICON_SOURCES[1]}" -nt "$SCRIPT_DIR/AppIcon.icns" ]; then
     echo "Generating app icon..."
     "$BINARY" --make-icon "$SCRIPT_DIR/AppIcon.icns"
 fi
@@ -51,10 +54,8 @@ trap 'exit 1' HUP INT TERM
 STAGED_APP="$INSTALL_STAGE/ToggleDeck.app"
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
 cp "$BINARY" "$STAGED_APP/Contents/MacOS/ToggleDeck"
-cp "$SCRIPT_DIR/AppIcon.icns" "$STAGED_APP/Contents/Resources/ToggleDeckIcon-v21.icns"
-if [ -f "$SCRIPT_DIR/AppIcon.png" ]; then
-    cp "$SCRIPT_DIR/AppIcon.png" "$STAGED_APP/Contents/Resources/AppIconSource.png"
-fi
+# A new file name makes Finder and the Dock drop their cached copy of the old icon.
+cp "$SCRIPT_DIR/AppIcon.icns" "$STAGED_APP/Contents/Resources/ToggleDeckIcon-v22.icns"
 
 cat > "$STAGED_APP/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -76,7 +77,7 @@ cat > "$STAGED_APP/Contents/Info.plist" << 'EOF'
     <key>CFBundleVersion</key>
     <string>22</string>
     <key>CFBundleIconFile</key>
-    <string>ToggleDeckIcon-v21</string>
+    <string>ToggleDeckIcon-v22</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -123,13 +124,13 @@ fi
 if [ "$LAUNCH" -eq 1 ]; then
     open "$APP"
     echo ""
-    echo "ToggleDeck is running. Look for the switch icon in your menu bar."
+    echo "ToggleDeck is running. Look for the dial icon in your menu bar."
 fi
 
 cat << EOF
 
 Installed to: $APP
 
-23 everyday switches (plus two optional Hammerspoon controls) and cursor and sound controls. Use Customize to choose your menu controls.
+23 everyday switches (plus three optional controls: two for Hammerspoon, one for the codex-spinner sound hook) and cursor and sound controls. Use Customize to choose your menu controls.
 macOS may request Automation or Bluetooth permission when a control needs it.
 EOF

@@ -15,9 +15,11 @@ enum PNGExport {
   }
 
   static func write(_ image: NSBitmapImageRep, to path: String) throws {
-    guard let png = image.representation(using: .png, properties: [:]) else {
-      throw Failure.capture(path)
-    }
+    try write(image.representation(using: .png, properties: [:]), to: path)
+  }
+
+  static func write(_ png: Data?, to path: String) throws {
+    guard let png, !png.isEmpty else { throw Failure.capture(path) }
     do {
       try png.write(to: URL(fileURLWithPath: path), options: .atomic)
     } catch {
@@ -41,6 +43,24 @@ enum PNGExport {
 /// after a UI change: `ToggleDeck --render /tmp/deck`.
 @MainActor
 enum RenderTest {
+  @MainActor
+  private final class SampleApp: NSObject, ManagedApplication {
+    let processIdentifier: pid_t
+    let localizedName: String?
+    let icon: NSImage?
+    let bundleURL: URL? = nil
+    let isTerminated = false
+
+    init(pid: pid_t, name: String, symbol: String) {
+      processIdentifier = pid
+      localizedName = name
+      icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    }
+
+    func activate(options: NSApplication.ActivationOptions) -> Bool { false }
+    func terminate() -> Bool { false }
+    func forceTerminate() -> Bool { false }
+  }
 
   static func run(prefix: String) throws {
     let app = NSApplication.shared
@@ -87,9 +107,36 @@ enum RenderTest {
     }
 
     let pinned = Catalog.defaultPinned.compactMap { Catalog.byID[$0] }
+    let sampleApps = [
+      SampleApp(pid: 101, name: "Sample Browser", symbol: "globe"),
+      SampleApp(pid: 102, name: "Sample Editor", symbol: "pencil"),
+      SampleApp(pid: 103, name: "Sample Notes", symbol: "note.text"),
+    ]
+    let apps = AppDropdownModel(runningApplications: { sampleApps })
+    func combinedWindow(_ tab: DeckTab, dark: Bool = false) -> NSWindow {
+      let tabs = DeckTabState(store: nil)
+      tabs.tab = tab
+      return makeSelfSizingWindow(
+        NSHostingView(
+          rootView: DeckRootView(
+            tabs: tabs, apps: apps,
+            switches: { topChrome in
+              DropdownView(
+                engine: engine, settings: settingsModel, cursor: cursor, pointer: pointer,
+                audio: audio, scenes: scenes, onOpenSettings: {}, onQuit: {},
+                previewSpecs: pinned, offscreen: true, topChrome: topChrome)
+            },
+            onClose: {}
+          )
+          .background(DeckStyle.panelFallback)
+          .environment(\.colorScheme, dark ? .dark : .light)), dark: dark)
+    }
     let dropdowns = [
       ("dropdown", dropdownWindow(pinned)),
       ("dropdown-dark", dropdownWindow(pinned, dark: true)),
+      ("tabs-switches", combinedWindow(.switches)),
+      ("tabs-apps", combinedWindow(.apps)),
+      ("tabs-apps-dark", combinedWindow(.apps, dark: true)),
     ]
     let fixed = [
       // Same view fed the whole catalog, to exercise the column wrap.
@@ -144,7 +191,55 @@ enum RenderTest {
 
     let all = dropdowns + fixed
     for (name, window) in all { try capture(window, to: "\(prefix)-\(name).png") }
-    print("wrote \(all.count) PNGs under \(prefix)-")
+    try PNGExport.write(IconGenerator.png(size: 1024), to: "\(prefix)-icon.png")
+    try PNGExport.write(marks(), to: "\(prefix)-marks.png")
+    print("wrote \(all.count + 2) PNGs under \(prefix)-")
+  }
+
+  /// The menu bar glyph on light and dark bars at 1x, 2x and 4x, plain and
+  /// with the Keep Awake badge, next to the app icon at Dock and Finder sizes.
+  private static func marks() -> Data? {
+    let width = 720
+    let height = 160
+    guard let rep = NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: width * 2, pixelsHigh: height * 2,
+      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+      let context = NSGraphicsContext(bitmapImageRep: rep)
+    else { return nil }
+    rep.size = NSSize(width: width, height: height)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    for (row, dark) in [false, true].enumerated() {
+      let bar = NSRect(x: 0, y: CGFloat(height) - CGFloat(row + 1) * 80, width: 440, height: 80)
+      (dark ? NSColor(white: 0.13, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill()
+      bar.fill()
+      var x: CGFloat = 16
+      for zoom: CGFloat in [1, 2, 4] {
+        for awake in [false, true] {
+          let glyph = DialGlyph.statusItemImage(keepAwake: awake)
+          let tinted = NSImage(size: glyph.size, flipped: false) { rect in
+            glyph.draw(in: rect)
+            (dark ? NSColor.white : NSColor.black).set()
+            rect.fill(using: .sourceAtop)
+            return true
+          }
+          let size = 16 * zoom
+          tinted.draw(in: NSRect(x: x, y: bar.midY - size / 2, width: size, height: size))
+          x += size + 12
+        }
+      }
+    }
+    var x: CGFloat = 460
+    for px in [32, 64, 128] {
+      guard let data = IconGenerator.png(size: px * 2), let icon = NSImage(data: data)
+      else { return nil }
+      let size = CGFloat(px)
+      icon.draw(in: NSRect(x: x, y: (CGFloat(height) - size) / 2, width: size, height: size))
+      x += size + 8
+    }
+    return rep.representation(using: .png, properties: [:])
   }
 
   private static func settle(seconds: TimeInterval) {
