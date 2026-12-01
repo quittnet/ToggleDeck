@@ -19,7 +19,6 @@ struct FeedbackView: View {
             } label: {
               Text("Refresh controls").padding(.horizontal, 5).frame(height: 24)
             }
-            .disabled(engine.isRefreshing)
             Button {
               SystemSettingsLink.open()
             } label: {

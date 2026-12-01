@@ -122,7 +122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     tabObservation = tabState.$tab.dropFirst().sink { [weak self] tab in
       guard let self, self.panel.isVisible else { return }
       if tab == .apps {
-        self.appsModel.refreshApps()
         self.appsModel.start()
       } else {
         self.appsModel.stop()
@@ -257,13 +256,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       closePopover()
     } else {
       Task { await ToggleEngine.shared.refreshAll() }
+      Task { await CursorColorController.shared.refresh(clearError: false) }
       Task { await PointerController.shared.refresh(clearError: false) }
       Task { await AudioController.shared.refresh(clearError: false) }
       dropdownSession.willOpen()
-      if tabState.tab == .apps {
-        appsModel.refreshApps()
-        appsModel.start()
-      }
       showPopover()
     }
   }
@@ -272,6 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     guard let screen = statusItem.button?.window?.screen, let view = panel.contentView else {
       return
     }
+    if tabState.tab == .apps { appsModel.start() }
     DropdownLayout.anchorScreen = screen
     view.layoutSubtreeIfNeeded()
     resizePopover(to: view.fittingSize)

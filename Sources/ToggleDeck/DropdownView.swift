@@ -313,18 +313,19 @@ struct DropdownView: View {
         await engine.refreshAll(clearError: true)
       }
     } label: {
-      if engine.isRefreshing && snapshotSearch == nil {
-        ProgressView().controlSize(.small).frame(
-          width: DeckStyle.searchFieldHeight, height: DeckStyle.searchFieldHeight)
-      } else {
-        Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .medium))
-          .foregroundStyle(.secondary).frame(
-            width: DeckStyle.searchFieldHeight, height: DeckStyle.searchFieldHeight)
-      }
+      let spinning = engine.isRefreshing && snapshotSearch == nil
+      Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .medium))
+        .foregroundStyle(.secondary)
+        .opacity(spinning ? 0 : 1)
+        .frame(width: DeckStyle.searchFieldHeight, height: DeckStyle.searchFieldHeight)
+        .overlay {
+          if spinning { ProgressView().controlSize(.small).accessibilityHidden(true) }
+        }
     }
     .buttonStyle(DeckButtonStyle()).clipShape(Capsule()).deckCapsule(nativeGlass: !drawsOffscreen)
-    .disabled(engine.isRefreshing)
-    .help("Refresh settings (Command-R)").accessibilityLabel("Refresh settings")
+    .help(
+      engine.isRefreshing ? "Queue another refresh (Command-R)" : "Refresh settings (Command-R)"
+    ).accessibilityLabel("Refresh settings")
     .keyboardShortcut("r", modifiers: .command)
   }
 

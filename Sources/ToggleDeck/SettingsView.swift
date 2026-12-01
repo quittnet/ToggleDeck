@@ -165,7 +165,6 @@ struct SettingsView: View {
         .buttonStyle(DeckButtonStyle())
         .help("Re-read every setting")
         .accessibilityLabel("Refresh settings")
-        .disabled(engine.isRefreshing)
       }
       .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 6)
     }
