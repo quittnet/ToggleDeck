@@ -292,7 +292,66 @@ struct CursorColorTests {
     await controller.apply(CursorPreset.red.colors)
     #expect(controller.colors == CursorPreset.blue.colors)
     #expect(controller.error != nil)
+    #expect(!controller.available)
+    #expect(controller.selection == nil)
     #expect(!controller.isApplying)
+    await controller.apply(CursorPreset.green.colors)
+    #expect(await backend.counts().writes == 1)
+    await backend.setValue(CursorPreset.blue.colors)
+    await controller.refresh(clearError: false)
+    #expect(controller.available)
+    #expect(controller.error == nil)
+    #expect(controller.selection == .preset(.blue))
+    await backend.setUnavailableAfterWrite(false)
+    await controller.apply(CursorPreset.green.colors)
+    #expect(controller.colors == CursorPreset.green.colors)
+  }
+
+  @MainActor
+  @Test
+  func testSwatchReplacesDraftOnlyWithConfirmedColors() async {
+    let backend = CursorColorBackend(value: CursorPreset.red.colors)
+    let controller = makeController(using: backend)
+    await controller.refresh()
+    var draft = CursorPreset.ocean.colors
+    await backend.setWriterFailure("Rejected")
+    await controller.apply(CursorPreset.fire.colors) { draft = $0 }
+    #expect(draft == CursorPreset.ocean.colors)
+    #expect(controller.colors == CursorPreset.red.colors)
+
+    await backend.setWriterFailure(nil)
+    await backend.setAppliesWrites(false)
+    await controller.apply(CursorPreset.fire.colors) { draft = $0 }
+    #expect(draft == CursorPreset.ocean.colors)
+    await backend.setAppliesWrites(true)
+    await controller.apply(CursorPreset.fire.colors) { draft = $0 }
+    #expect(draft == CursorPreset.fire.colors)
+  }
+
+  @MainActor
+  @Test
+  func testCustomizedBlackAndWhiteSelectsSavedCombinationInsteadOfDefault() async throws {
+    let custom = CursorColors(fill: .black, outline: .white, customized: true)
+    let controller = makeController(using: CursorColorBackend(value: custom))
+    await controller.refresh()
+    #expect(CursorPreset.matching(custom) == nil)
+    let saved = try #require(controller.palettes.matching(custom))
+    #expect(controller.selection == .saved(saved))
+    #expect(controller.selectionName == "Black & White")
+    await controller.apply(.standard)
+    #expect(controller.selection == .preset(.standard))
+  }
+
+  @MainActor
+  @Test
+  func testSavingAPresetSelectsOnlyTheSavedEntry() throws {
+    let controller = CursorColorController.preview(colors: CursorPreset.fire.colors)
+    #expect(controller.selection == .preset(.fire))
+    let saved = try #require(controller.palettes.save(CursorPreset.fire.colors, name: "Campfire"))
+    #expect(controller.selection == .saved(saved))
+    #expect(controller.selectionName == "Campfire")
+    controller.palettes.remove(saved.id)
+    #expect(controller.selection == .preset(.fire))
   }
 
   @MainActor

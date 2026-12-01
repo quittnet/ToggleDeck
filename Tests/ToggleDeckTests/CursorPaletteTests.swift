@@ -188,6 +188,12 @@ struct CursorPaletteTests {
     let renamed = try #require(palette.save(colors, name: "  Red\n\tand   Yellow  "))
     #expect(renamed.name == "Red and Yellow")
     #expect(renamed.id == saved.id)
+    #expect(!palette.canSave(colors, name: "  Red    and\nYellow "))
+    #expect(!palette.canSave(colors, name: " "))
+    #expect(palette.canSave(colors, name: "Evening Cursor"))
+    let maximum = String(repeating: "a", count: 80)
+    palette.save(colors, name: maximum)
+    #expect(!palette.canSave(colors, name: maximum + "extra"))
   }
 
   @MainActor

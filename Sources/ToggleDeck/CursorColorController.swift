@@ -10,7 +10,9 @@ final class CursorColorController: ObservableObject {
   @Published private(set) var isRefreshing = false
   @Published private(set) var isApplying = false
   @Published private(set) var available = false
-  @Published private(set) var error: String?
+  @Published private var readError: String?
+  @Published private var applyError: String?
+  var error: String? { readError ?? applyError }
 
   typealias Reader = @Sendable () async -> CursorColors?
   typealias Writer = @Sendable (CursorColors) async -> String?
@@ -56,9 +58,13 @@ final class CursorColorController: ObservableObject {
     return controller
   }
 
-  var selectionName: String {
-    palettes.matching(colors)?.name ?? CursorPreset.matching(colors)?.rawValue ?? "Custom"
+  var selection: CursorColorChoice? {
+    guard available else { return nil }
+    if let saved = palettes.matching(colors) { return .saved(saved) }
+    return CursorPreset.matching(colors).map(CursorColorChoice.preset)
   }
+
+  var selectionName: String { selection?.name ?? (available ? "Custom" : "Unavailable") }
 
   func refresh(clearError: Bool = true) async {
     guard !isPreview else { return }
@@ -80,31 +86,33 @@ final class CursorColorController: ObservableObject {
     isLoading = false
     guard let value, value.isValid else {
       available = false
-      error = "macOS pointer colors could not be read. Refresh or open Pointer Settings."
+      readError = "macOS pointer colors could not be read. Refresh or open Pointer Settings."
       return
     }
-    let changed = !colors.matches(value) || colors.customized != value.customized
+    let changed = !colors.matches(value)
     colors = value
     rememberCustom(value)
     available = true
-    if clearError || changed { error = nil }
+    readError = nil
+    if clearError || changed { applyError = nil }
   }
 
-  func apply(_ requested: CursorColors) async {
+  func apply(_ requested: CursorColors, onConfirmed: (CursorColors) -> Void = { _ in }) async {
     guard !isLoading, !isApplying, available else { return }
     guard requested.isValid else {
-      error = "Choose a valid fill and outline color."
+      applyError = "Choose a valid fill and outline color."
       return
     }
     revision += 1
     if isPreview {
       colors = requested
       rememberCustom(requested)
-      error = nil
+      applyError = nil
+      onConfirmed(requested)
       return
     }
     isApplying = true
-    error = nil
+    applyError = nil
     defer {
       isApplying = false
       runQueuedRefresh()
@@ -118,20 +126,21 @@ final class CursorColorController: ObservableObject {
       } else {
         available = false
       }
-      error = failure
+      applyError = failure
       return
     }
     guard let actual = await reader(), actual.isValid else {
-      error = "Could not confirm the pointer colors. Refresh or open Pointer Settings."
+      available = false
+      readError = "Could not confirm the pointer colors. Refresh or open Pointer Settings."
       return
     }
     colors = actual
-    guard actual.matches(requested), actual.customized == requested.customized else {
-      error = "macOS did not apply those pointer colors. Try again or open Pointer Settings."
+    guard actual.matches(requested) else {
+      applyError = "macOS did not apply those pointer colors. Try again or open Pointer Settings."
       return
     }
     rememberCustom(actual)
-    error = nil
+    onConfirmed(actual)
   }
 
   private func rememberCustom(_ colors: CursorColors) {

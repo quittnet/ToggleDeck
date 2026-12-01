@@ -29,10 +29,11 @@ final class CursorPaletteStore: ObservableObject {
   func save(_ colors: CursorColors, name: String? = nil) -> SavedCursorPalette? {
     guard colors.isValid else { return nil }
     let requestedName = Self.cleanedName(name)
-    if let index = savedColors.firstIndex(where: { Self.matches($0.colors, colors) }) {
+    if let index = savedColors.firstIndex(where: { $0.colors.matches(colors) }) {
       let previous = savedColors[index]
+      guard let requestedName, requestedName != previous.name else { return previous }
       let updated = SavedCursorPalette(
-        id: previous.id, name: requestedName ?? previous.name, colors: previous.colors)
+        id: previous.id, name: requestedName, colors: previous.colors)
       savedColors[index] = updated
       persist()
       return updated
@@ -52,11 +53,14 @@ final class CursorPaletteStore: ObservableObject {
 
   func matching(_ colors: CursorColors) -> SavedCursorPalette? {
     guard colors.isValid else { return nil }
-    return savedColors.first { Self.matches($0.colors, colors) }
+    return savedColors.first { $0.colors.matches(colors) }
   }
 
-  private static func matches(_ lhs: CursorColors, _ rhs: CursorColors) -> Bool {
-    lhs.customized == rhs.customized && lhs.matches(rhs)
+  func canSave(_ colors: CursorColors, name: String? = nil) -> Bool {
+    guard colors.isValid else { return false }
+    guard let entry = matching(colors) else { return true }
+    guard let requestedName = Self.cleanedName(name) else { return false }
+    return requestedName != entry.name
   }
 
   private func persist() {
@@ -75,7 +79,7 @@ final class CursorPaletteStore: ObservableObject {
     for record in records {
       guard let record = record.value, UUID(uuidString: record.id) != nil,
         let name = cleanedName(record.name), let colors = record.colors,
-        !ids.contains(record.id), !result.contains(where: { matches($0.colors, colors) })
+        !ids.contains(record.id), !result.contains(where: { $0.colors.matches(colors) })
       else { continue }
       ids.insert(record.id)
       result.append(SavedCursorPalette(id: record.id, name: name, colors: colors))

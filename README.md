@@ -43,6 +43,10 @@ The menu bar glyph and the app icon are a gauge dial drawn in code (`DialGlyph.s
 - Controls distinguish reading, applying, unavailable, and failed states. Reads arrive independently, and a refresh started before a write cannot overwrite its verified value.
 - Desktop Icons preserves Finder's desktop menu and follows the automatic restart preference. An absent preference key reads as its system default; a failed read remains unavailable.
 
+## Scenes
+
+Open Settings → Scenes to add Presenting or create a scene and choose its switches. Use Current Positions captures the current values of those switches. Click the scene in the Switches tab to apply it. ToggleDeck reports any target it could not confirm. To restore a previous configuration, save it as a separate scene before you apply the first one.
+
 ## Cursor colors
 
 Open Cursor Color in the Display group to select Default, White, Red, Orange, Yellow, Green, Blue, Purple, or Pink. The Color Combinations group adds Fire, Ocean, Mint, Royal, and Candy, each with contrasting fill and outline colors. Presets apply immediately to the system pointer. Custom Colors opens a settings pane with separate fill and outline pickers, light/dark previews, an optional name, and Reset to Default.

@@ -60,7 +60,33 @@ struct CursorColors: Equatable, Sendable {
   var isValid: Bool { fill.isValid && outline.isValid }
 
   func matches(_ other: CursorColors) -> Bool {
-    fill.matches(other.fill) && outline.matches(other.outline)
+    customized == other.customized && fill.matches(other.fill) && outline.matches(other.outline)
+  }
+}
+
+enum CursorColorChoice: Identifiable, Equatable {
+  case preset(CursorPreset)
+  case saved(SavedCursorPalette)
+
+  var id: String {
+    switch self {
+    case .preset(let preset): "p-\(preset.id)"
+    case .saved(let entry): "s-\(entry.id)"
+    }
+  }
+
+  var name: String {
+    switch self {
+    case .preset(let preset): preset.rawValue
+    case .saved(let entry): entry.name
+    }
+  }
+
+  var colors: CursorColors {
+    switch self {
+    case .preset(let preset): preset.colors
+    case .saved(let entry): entry.colors
+    }
   }
 }
 

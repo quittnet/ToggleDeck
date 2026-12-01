@@ -195,7 +195,7 @@ struct CursorColorPicker: View {
 
       VStack(alignment: .leading, spacing: 0) {
         Button("Save Current Combination") { cursor.palettes.save(cursor.colors) }
-          .disabled(cursorLocked || cursor.palettes.matching(cursor.colors) != nil)
+          .disabled(cursorLocked || !cursor.palettes.canSave(cursor.colors))
         Button("Custom Colors…", action: onCustom)
         Button("Refresh Cursor Settings") {
           Task {
@@ -225,43 +225,29 @@ struct CursorSwatchGrid: View {
   @ObservedObject var cursor: CursorColorController
   var chipSize: CGFloat = 28
   var spacing: CGFloat = 4
-  /// Receives the colors macOS reports after the change.
+  /// Receives the verified colors only when the selected swatch was applied.
   var onChoose: (CursorColors) -> Void = { _ in }
 
   // Nine solid presets, so that group fills exactly one row.
   private static let columns = 9
 
-  private struct Choice: Identifiable {
-    let id: String
-    let name: String
-    let colors: CursorColors
-  }
-
   private var locked: Bool { cursor.isLoading || cursor.isApplying || !cursor.available }
 
   var body: some View {
+    let selected = cursor.selection
     VStack(alignment: .leading, spacing: 10) {
-      group(
-        "Solid Colors",
-        CursorPreset.solidPresets.map {
-          Choice(id: "p-\($0.id)", name: $0.rawValue, colors: $0.colors)
-        })
-      group(
-        "Combinations",
-        CursorPreset.combinationPresets.map {
-          Choice(id: "p-\($0.id)", name: $0.rawValue, colors: $0.colors)
-        })
+      group("Solid Colors", CursorPreset.solidPresets.map(CursorColorChoice.preset), selected)
+      group("Combinations", CursorPreset.combinationPresets.map(CursorColorChoice.preset), selected)
       if !cursor.palettes.savedColors.isEmpty {
         group(
-          "Saved Combinations",
-          cursor.palettes.savedColors.map {
-            Choice(id: "s-\($0.id)", name: $0.name, colors: $0.colors)
-          })
+          "Saved Combinations", cursor.palettes.savedColors.map(CursorColorChoice.saved), selected)
       }
     }
   }
 
-  private func group(_ title: String, _ choices: [Choice]) -> some View {
+  private func group(
+    _ title: String, _ choices: [CursorColorChoice], _ selected: CursorColorChoice?
+  ) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       DeckSectionLabel(title: title)
       LazyVGrid(
@@ -269,21 +255,15 @@ struct CursorSwatchGrid: View {
           repeating: GridItem(.fixed(chipSize), spacing: spacing), count: Self.columns),
         alignment: .leading, spacing: spacing
       ) {
-        ForEach(choices) { swatch($0) }
+        ForEach(choices) { choice in swatch(choice, selected: choice == selected) }
       }
       .fixedSize()
     }
   }
 
-  private func swatch(_ choice: Choice) -> some View {
-    let selected =
-      cursor.colors.matches(choice.colors)
-      && cursor.colors.customized == choice.colors.customized
-    return Button {
-      Task {
-        await cursor.apply(choice.colors)
-        onChoose(cursor.colors)
-      }
+  private func swatch(_ choice: CursorColorChoice, selected: Bool) -> some View {
+    Button {
+      Task { await cursor.apply(choice.colors, onConfirmed: onChoose) }
     } label: {
       CursorArrowTile(colors: choice.colors, size: chipSize)
         .overlay(alignment: .bottomTrailing) {
@@ -333,14 +313,11 @@ struct CursorColorsPane: View {
 
   private var canApply: Bool {
     cursor.available && !cursor.isLoading && !cursor.isApplying && draft.isValid
-      && (!draft.matches(cursor.colors) || draft.customized != cursor.colors.customized)
+      && !draft.matches(cursor.colors)
   }
 
   private var canSave: Bool {
-    guard draft.isValid, !cursor.isLoading, !cursor.isApplying else { return false }
-    guard let saved = cursor.palettes.matching(draft) else { return true }
-    let requested = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    return !requested.isEmpty && requested != saved.name
+    !cursor.isLoading && !cursor.isApplying && cursor.palettes.canSave(draft, name: name)
   }
 
   var body: some View {
@@ -414,8 +391,7 @@ struct CursorColorsPane: View {
             Button("Save Combination", action: saveDraft).disabled(!canSave)
             Button("Reset to Default") {
               Task {
-                await cursor.apply(.standard)
-                draft = cursor.colors
+                await cursor.apply(.standard) { draft = $0 }
               }
             }.disabled(!cursor.available || cursor.isApplying || cursor.isLoading)
           }
@@ -469,7 +445,7 @@ struct CursorColorsPane: View {
   }
 
   private func savedRow(_ saved: SavedCursorPalette) -> some View {
-    let isCurrent = cursor.palettes.matching(cursor.colors)?.id == saved.id
+    let isCurrent = cursor.selection == .saved(saved)
     return HStack(spacing: DeckStyle.rowSpacing) {
       CursorArrowTile(colors: saved.colors)
       Text(saved.name).font(DeckStyle.rowTitle).lineLimit(1).help(saved.name)
@@ -479,17 +455,16 @@ struct CursorColorsPane: View {
           .font(DeckStyle.caption).foregroundStyle(.secondary)
       }
       Button("Apply") {
-        name = ""
         Task {
-          await cursor.apply(saved.colors)
-          draft = cursor.colors
+          await cursor.apply(saved.colors) {
+            draft = $0
+            name = ""
+          }
         }
       }
       .controlSize(.small)
       .disabled(
-        cursor.isLoading || cursor.isApplying || !cursor.available
-          || (cursor.colors.matches(saved.colors)
-            && cursor.colors.customized == saved.colors.customized)
+        cursor.isLoading || cursor.isApplying || !cursor.available || isCurrent
       )
       Button {
         cursor.palettes.remove(saved.id)
