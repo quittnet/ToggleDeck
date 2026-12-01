@@ -6,7 +6,7 @@ A menu bar app with 23 everyday Mac switches, three optional controls (two for H
 
 The dropdown has two tabs. **Switches** holds the controls below. **Apps** lists running apps with their memory use (the app plus the processes it started), sorted largest first. Command-1 and Command-2 switch tabs, and the dropdown reopens on the tab you used last at a constant width.
 
-In Apps, click to select, Command- or Shift-click to select several, and double-click or press Return to open an app. **Actions** offers Quit, Force Quit…, Force Quit & Restart…, and Quit All Except Selected; right-click a row for the same actions. Force actions ask first, and a normal Quit lets each app show its own save prompt. Memory is sampled every 5 seconds only while the Apps tab is open.
+In Apps, click to select, Command- or Shift-click to select several, and double-click or press Return to open an app. Both the **Actions** menu and the right-click menu offer Quit, Force Quit, and Force Quit & Restart. Right-click a single app for **Open**. Choose **Actions > Quit All Except Selected** to ask the other running apps to quit. Force actions ask first, and a normal Quit lets each app show its own save prompt. Memory is sampled every 5 seconds only while the Apps tab is open.
 
 The Apps tab replaces the separate AppManager menu bar app.
 

@@ -1,15 +1,18 @@
 import AppKit
+import ScreenCaptureKit
 import SwiftUI
 
 enum PNGExport {
   enum Failure: LocalizedError {
-    case capture(String)
+    case capture(String, Error? = nil)
     case write(String, Error)
 
     var errorDescription: String? {
       switch self {
-      case .capture(let path): return "Could not render \(path)."
-      case .write(let path, let cause): return "Could not write \(path): \(cause.localizedDescription)"
+      case .capture(let path, let cause):
+        return "Could not render \(path)" + (cause.map { ": \($0.localizedDescription)" } ?? ".")
+      case .write(let path, let cause):
+        return "Could not write \(path): \(cause.localizedDescription)"
       }
     }
   }
@@ -27,9 +30,10 @@ enum PNGExport {
     }
   }
 
-  static func exitStatus(_ render: () throws -> Void) -> Int32 {
+  @MainActor
+  static func exitStatus(_ render: () async throws -> Void) async -> Int32 {
     do {
-      try render()
+      try await render()
       return 0
     } catch {
       FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
@@ -62,7 +66,7 @@ enum RenderTest {
     func forceTerminate() -> Bool { false }
   }
 
-  static func run(prefix: String) throws {
+  static func run(prefix: String) async throws {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.appearance = NSAppearance(named: .aqua)
@@ -190,7 +194,14 @@ enum RenderTest {
     settle(seconds: 3)
 
     let all = dropdowns + fixed
-    for (name, window) in all { try capture(window, to: "\(prefix)-\(name).png") }
+    for (name, window) in all {
+      let path = "\(prefix)-\(name).png"
+      if #available(macOS 26.0, *), window.styleMask.contains(.fullSizeContentView) {
+        try await captureSettingsWindow(window, to: path)
+      } else {
+        try capture(window, to: path)
+      }
+    }
     try PNGExport.write(IconGenerator.png(size: 1024), to: "\(prefix)-icon.png")
     try PNGExport.write(marks(), to: "\(prefix)-marks.png")
     print("wrote \(all.count + 2) PNGs under \(prefix)-")
@@ -201,10 +212,11 @@ enum RenderTest {
   private static func marks() -> Data? {
     let width = 720
     let height = 160
-    guard let rep = NSBitmapImageRep(
-      bitmapDataPlanes: nil, pixelsWide: width * 2, pixelsHigh: height * 2,
-      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+    guard
+      let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: width * 2, pixelsHigh: height * 2,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
       let context = NSGraphicsContext(bitmapImageRep: rep)
     else { return nil }
     rep.size = NSSize(width: width, height: height)
@@ -278,13 +290,43 @@ enum RenderTest {
     return window
   }
 
+  /// The native Settings sidebar uses compositor-backed glass on macOS 26+.
+  /// AppKit's view cache omits its contents. A single-window capture includes
+  /// those layers and the title bar without requesting access to other apps.
+  @available(macOS 26.0, *)
+  private static func captureSettingsWindow(_ window: NSWindow, to path: String) async throws {
+    let image: CGImage
+    do {
+      let content = try await SCShareableContent.currentProcess
+      guard
+        let ownWindow = content.windows.first(where: {
+          $0.windowID == CGWindowID(window.windowNumber)
+            && $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+        })
+      else { throw PNGExport.Failure.capture(path) }
+      let configuration = SCStreamConfiguration()
+      configuration.showsCursor = false
+      configuration.ignoreShadowsSingleWindow = true
+      configuration.width = Int(window.frame.width)
+      configuration.height = Int(window.frame.height)
+      image = try await SCScreenshotManager.captureImage(
+        contentFilter: SCContentFilter(desktopIndependentWindow: ownWindow),
+        configuration: configuration)
+    } catch let failure as PNGExport.Failure {
+      throw failure
+    } catch {
+      throw PNGExport.Failure.capture(path, error)
+    }
+    try PNGExport.write(NSBitmapImageRep(cgImage: image), to: path)
+  }
+
   /// Known limit: on a window as wide as the all-196 case (~1800pt), text
   /// drops out of the capture and only the AppKit switches survive — SwiftUI
   /// renders labels into CALayers that `cacheDisplay` does not traverse at
   /// that size. The frame is still usable for checking column structure and
   /// row placement, which is what the wide render is for. `dataWithPDF` was
   /// tried as an alternative and is worse: it loses everything but the search
-  /// placeholder. Windows up to the settings panes' size capture in full.
+  /// placeholder.
   private static func capture(_ window: NSWindow, to path: String) throws {
     guard let content = window.contentView else { throw PNGExport.Failure.capture(path) }
     content.layoutSubtreeIfNeeded()

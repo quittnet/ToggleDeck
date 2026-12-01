@@ -19,9 +19,9 @@ case .cursorColors(let value): exit(CLI.cursorColors(value))
 case .selfTest(let verbose, let out): exit(SelfTest.run(verbose: verbose, out: out))
 case .makeIcon(let path): exit(IconGenerator.run(output: path))
 case .render(let prefix):
-  exit(PNGExport.exitStatus { try RenderTest.run(prefix: prefix) })
+  exit(await PNGExport.exitStatus { try await RenderTest.run(prefix: prefix) })
 case .renderDropdown(let prefix):
-  exit(PNGExport.exitStatus { try DropdownPreview.render(prefix: prefix) })
+  exit(await PNGExport.exitStatus { try DropdownPreview.render(prefix: prefix) })
 case .previewDropdown:
   DropdownPreview.run()
   exit(0)

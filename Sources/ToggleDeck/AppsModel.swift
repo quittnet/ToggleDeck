@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-// Ported from AppManager. Sampling, the app model, and the table are unchanged
-// except that launch at login is left to ToggleDeck's own LaunchAgent.
-
 // MARK: - Process sampling
 
 /// Parses `ps -A -o pid=,ppid=,rss=` output and returns each app's resident
@@ -120,6 +117,7 @@ final class AppDropdownModel: ObservableObject {
   @Published private(set) var isRestarting = false
 
   private let runningApplications: () -> [any ManagedApplication]
+  private let sampleMemory: @Sendable (Set<pid_t>) -> [pid_t: Double]?
   private let reopenApplication: (URL) async throws -> Void
   private var timer: Timer?
   private var isSampling = false
@@ -132,6 +130,7 @@ final class AppDropdownModel: ObservableObject {
           && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
       }
     },
+    sampleMemory: @escaping @Sendable (Set<pid_t>) -> [pid_t: Double]? = { fetchMemoryMB(for: $0) },
     reopenApplication: @escaping (URL) async throws -> Void = { url in
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = false
@@ -139,6 +138,7 @@ final class AppDropdownModel: ObservableObject {
     }
   ) {
     self.runningApplications = runningApplications
+    self.sampleMemory = sampleMemory
     self.reopenApplication = reopenApplication
     refreshApps()
   }
@@ -152,10 +152,10 @@ final class AppDropdownModel: ObservableObject {
 
   var visibleRows: [AppRow] {
     rows.sorted { first, second in
-      // Coarse buckets keep small memory changes from constantly moving rows.
-      let firstBucket = floor((memoryMap[first.pid] ?? 0) / 100)
-      let secondBucket = floor((memoryMap[second.pid] ?? 0) / 100)
-      if firstBucket != secondBucket { return firstBucket > secondBucket }
+      // RSS is nonnegative. Keep unavailable readings below even a measured zero.
+      let firstMB = memoryMap[first.pid] ?? -1
+      let secondMB = memoryMap[second.pid] ?? -1
+      if firstMB != secondMB { return firstMB > secondMB }
       let order = first.name.localizedStandardCompare(second.name)
       return order == .orderedSame ? first.pid < second.pid : order == .orderedAscending
     }
@@ -192,10 +192,8 @@ final class AppDropdownModel: ObservableObject {
     timer?.invalidate()
     timer = nil
     generation += 1
-    if !isRestarting {
-      checkedIDs.removeAll()
-      status = nil
-    }
+    checkedIDs.removeAll()
+    if !isRestarting { status = nil }
   }
 
   func refreshApps() {
@@ -230,8 +228,8 @@ final class AppDropdownModel: ObservableObject {
     let sampleGeneration = generation
     let identities = Dictionary(uniqueKeysWithValues: rows.map { ($0.pid, $0.id) })
     let pids = Set(identities.keys)
-    DispatchQueue.global(qos: .utility).async { [weak self] in
-      let memory = fetchMemoryMB(for: pids)
+    DispatchQueue.global(qos: .utility).async { [weak self, sampleMemory] in
+      let memory = sampleMemory(pids)
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isSampling = false

@@ -126,6 +126,29 @@ struct AppsTabTests {
   }
 
   @Test
+  func testSampleOrdersKnownMemoryFirstAndPreservesSelection() async throws {
+    let apps = [
+      FakeApplication(pid: 501, name: "Alpha"),
+      FakeApplication(pid: 502, name: "Zulu"),
+      FakeApplication(pid: 503, name: "Absent"),
+      FakeApplication(pid: 504, name: "Zero"),
+    ]
+    let model = AppDropdownModel(
+      runningApplications: { apps }, sampleMemory: { _ in [501: 101, 502: 199, 504: 0] })
+    model.checkedIDs = [model.rows[0].id]
+    model.start()
+    defer { model.stop() }
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(2)
+    while model.memoryMap.isEmpty && clock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(model.memoryMap.count == 3)
+    #expect(model.visibleRows.map(\.pid) == [502, 501, 504, 503])
+    #expect(model.selectedRows.map(\.pid) == [501])
+  }
+
+  @Test
   func testQuitAllExceptSelected() {
     let kept = FakeApplication(pid: 501, name: "Keep")
     let closed = FakeApplication(pid: 502, name: "Close")
@@ -269,6 +292,25 @@ struct AppsTabTests {
       return true
     }
     #expect(app.forceQuitCount == 1)
+  }
+
+  @Test
+  func testDismissedRestartDoesNotReselectAppAfterTimeout() async {
+    let app = FakeApplication(pid: 211, name: "Stuck App")
+    app.bundleURL = URL(fileURLWithPath: "/Applications/Stuck.app")
+    let model = AppDropdownModel(
+      runningApplications: { [app] },
+      reopenApplication: { _ in Issue.record("An app that did not exit must not reopen.") })
+    model.checkedIDs = Set(model.rows.map(\.id))
+    let restart = Task {
+      await model.restart(rows: model.selectedRows, exitTimeout: .milliseconds(100))
+    }
+    while app.forceQuitCount == 0 { await Task.yield() }
+    model.stop()
+    await restart.value
+    #expect(model.status?.message.contains("did not exit") == true)
+    #expect(model.checkedIDs.isEmpty)
+    #expect(model.rows.map(\.pid) == [211])
   }
 
   @Test
